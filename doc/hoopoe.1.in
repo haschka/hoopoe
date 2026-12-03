@@ -1,0 +1,718 @@
+.\" hoopoe(1) - template; doc/gen-man-tables.py turns this into hoopoe.1
+.TH HOOPOE 1 "2026-12-02" "hoopoe 0.1.0" "User Commands"
+.SH NAME
+hoopoe \- terminal mail and calendar client with Emacs key bindings
+.SH SYNOPSIS
+.B hoopoe
+.RB [ \-c
+.IR file ]
+.RB [ \-f
+.IR folder ]
+.RB [ \-C ]
+.RB [ \-s
+.IR query ]
+.RB [ \-l
+.IR logfile ]
+.br
+.B hoopoe
+.BR \-v " | " \-h
+.SH DESCRIPTION
+.B hoopoe
+is a curses mail user agent for IMAP and SMTP with an integrated calendar.
+It shows the message list above the message (two panes) next to a folder
+sidebar, uses Emacs style key bindings and an external editor such as
+.BR emacsclient (1)
+for writing, and runs everywhere a terminal runs.
+.PP
+Features in brief:
+.IP \(bu 2
+IMAP4rev1 with TLS or STARTTLS, SASL PLAIN, LOGIN, CRAM\-MD5,
+SCRAM\-SHA\-1/256, XOAUTH2, OAUTHBEARER and EXTERNAL (client certificates);
+IMAP IDLE for instant new\-mail notification.
+.IP \(bu
+Message submission via SMTP (libcurl) with the same security options.
+.IP \(bu
+Gmail style server\-side full text search across one or all folders.
+.IP \(bu
+Calendars in a single iCalendar file, a vdir directory or on a CalDAV
+server, with month, week, day and agenda views.
+.IP \(bu
+Meeting invitations (iTIP, RFC 5546): accept, decline, send invitations,
+updates and cancellations.
+.IP \(bu
+OpenPGP (PGP/MIME, inline PGP) and S/MIME signing, verification,
+encryption and decryption via GnuPG.
+.IP \(bu
+Configuration optionally stored in an IMAP folder (like Alpine's remote
+pinerc).
+.IP \(bu
+Inline images as sixel graphics; full mouse support with PRIMARY
+selection copy and paste.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-config " \fIfile\fR"
+Read the configuration from
+.I file
+instead of
+.IR ~/.config/hoopoe/config .
+If the default file does not exist, a commented template is written and
+hoopoe exits so that it can be edited.
+.TP
+.BR \-f ", " \-\-folder " \fIname\fR"
+Open folder
+.I name
+instead of INBOX.
+.TP
+.BR \-C ", " \-\-calendar
+Start in the calendar view.
+.TP
+.BR \-s ", " \-\-search " \fIquery\fR"
+Start with the given search (see
+.BR SEARCH ).
+.TP
+.BR \-l ", " \-\-log " \fIfile\fR"
+Write the log to
+.IR file .
+The log contains protocol traces (passwords and tokens are masked) and
+everything libraries write to standard error.
+.TP
+.BR \-v ", " \-\-version
+Print the version and exit.
+.TP
+.BR \-h ", " \-\-help
+Print a short usage summary and exit.
+.SH SCREEN LAYOUT
+The top line shows the
+.B hoopoe
+badge, the view tabs (Mail with the number of unread messages in the
+inbox, and Calendar), your address, the connection status and the time.
+The status pill reads
+.B IMAP
+(green) when connected,
+.B SYNC
+(amber) while a server operation runs and
+.B OFFLINE
+(red) without a connection. It is followed by
+.B push
+when the server announces new mail itself (IMAP IDLE) or
+.B poll
+when hoopoe checks every
+.B check_interval
+seconds, and by
+.B tls
+or, for an unencrypted connection,
+.B plain
+(amber).
+.PP
+Each view is one rounded frame. Pane titles are set into the frame
+edges; the title of the focused pane is drawn in the accent colour.
+The bottom line is the
+.I echo area
+for messages and, when nothing is shown, a few key hints for the focused
+pane (generated from the current key bindings). It is also the
+.I minibuffer
+for prompts.
+.PP
+In the mail view the
+.I folder pane
+sits on the left; it can be hidden and shown with
+.B C\-x d
+or
+.BR F9 ,
+or permanently hidden with
+.B sidebar = auto
+in
+.BR hoopoerc (5),
+in which case it opens on demand and closes once a folder is chosen.
+The message list occupies the upper part of the main pane, the selected
+message the lower part, separated by a rule that shows the position in
+the list
+.RB ( "3 of 120" )
+and in the message
+.RB ( top ", " 34% ", " end ", " all ).
+The frame's top edge names the folder or search with its counts, an
+active filter and the sort order.
+.PP
+In the list,
+.B \[u25CF]
+marks an unread message (accent colour) or a flagged one (amber), and
+short tags before the date mark an invitation
+.RB ( inv ),
+an encrypted
+.RB ( enc )
+or signed
+.RB ( sig )
+message, attachments
+.RB ( att )
+and messages marked for deletion
+.RB ( del ).
+Messages are fetched when you pause on them and cached, so moving
+through the list stays fast. The message pane shows the subject, the
+headers, attachments, the signature and encryption status as a coloured
+pill
+.RB ( VERIFIED ", " SIGNED ", " UNVERIFIED ", " FAILED ", " DECRYPTED )
+and invitations as a card.
+.PP
+The calendar view has a mini\-month and the selected day's events on the
+left (on terminals at least 90 columns wide) and the month, week, day or
+agenda view on the right. The top edge carries the period with
+.B <
+and
+.B >
+buttons and a view switcher; the bottom edge lists the calendars with
+their colours and reports calendars that failed to load.
+.PP
+The default colour theme is a dark palette with one accent colour, in
+24\-bit colour where the terminal supports it;
+.B theme = terminal
+uses the terminal's own sixteen colours instead. Only box drawing
+characters, a block, a dot and a middle dot are used, so any font with
+box drawing works;
+.B glyphs = ascii
+avoids even those.
+.SH MOUSE
+With
+.B mouse = yes
+(the default):
+.TP
+.B Click
+on a link in the message opens it. Otherwise a click
+selects a message, folder, day or event, focuses a pane, switches views
+via the tabs, the calendar view switcher and the
+.BR < / >
+buttons. A click on the status pill checks for new mail; a click on a key
+hint runs that command. Clicking the list title shows the folder pane
+when it is hidden, clicking its title hides it.
+.TP
+.B Double\-click
+opens a message in full (zoom), an event's details, or starts a new event
+on an empty day. In the message it selects the word.
+.TP
+.B Triple\-click
+selects a whole line (paragraph, for wrapped text) in the message.
+.TP
+.B Drag
+in the message selects text. On release the selection is copied to the
+PRIMARY selection, so it can be pasted with the middle button anywhere;
+lines wrapped by hoopoe are joined again.
+.B M\-w
+copies the current selection to the CLIPBOARD. Dragging the rule between
+list and message, or the divider of the folder pane, resizes them.
+.TP
+.B Middle\-click
+in the minibuffer pastes the PRIMARY selection (for example into a
+search).
+.TP
+.B Wheel
+scrolls the content of the pane under the pointer: the message list and
+the folder pane scroll without moving the selection (the next key that
+moves the selection brings it back into view). In the calendar it moves
+by month, week or day.
+.PP
+Hold Shift to use the terminal's own selection instead. Selections are
+handed to
+.BR wl\-copy ,
+.B xclip
+or
+.B xsel
+when available, otherwise to the terminal with OSC 52; see
+.BR copy_command ,
+.B paste_command
+and
+.B osc52
+in
+.BR hoopoerc (5).
+.SH LINKS
+Links in a message are underlined. For HTML mail the link text is shown
+(\(lqSign in\(rq), and the target appears in the echo area when the link
+is focused.
+.TP
+.BR TAB " / " S\-TAB
+in the message pane (or a zoomed message) focus the next / previous
+link; elsewhere they keep their usual meaning (switch view, other pane).
+.TP
+.B RET
+on a focused link opens it with
+.BR open_command ;
+.B mailto:
+links start a new message.
+.TP
+.B y
+copies the focused link (or a chosen one) to the clipboard and the
+PRIMARY selection.
+.TP
+.B L
+lists all links with their text and target; RET opens,
+.B y
+copies. When the plain text part is shown, links that only the HTML part
+has are listed as well.
+.TP
+.B I
+loads the remote images of the message (they are never loaded by
+themselves).
+.TP
+.B b
+opens the HTML part in a web browser
+.RB ( browser_command ),
+with inline images. hoopoe never starts a browser by itself.
+.SH THE MINIBUFFER
+Prompts support Emacs line editing:
+.BR C\-a ", " C\-e ", " C\-b ", " C\-f ", " M\-b ", " M\-f ,
+.BR C\-d ", " DEL ", " C\-k ", " C\-u ", " C\-w ", " M\-d ,
+.BR C\-y
+(yank),
+.B M\-p
+and
+.B M\-n
+(history).
+Where completion is available (folders, addresses, files, commands)
+matching candidates are listed above the prompt as you type:
+.BR C\-n / C\-p
+select a candidate,
+.B TAB
+inserts it,
+.B RET
+accepts the selected candidate (or the typed text when none is selected),
+.B C\-j
+always accepts the typed text, and
+.B C\-g
+cancels.
+.SH COMPOSING
+.BR C ,
+.BR "C\-x m" ,
+.BR r / R
+(reply),
+.B W
+(reply to all),
+.B F
+(forward) and
+.B E
+(edit as new) open a draft in the editor configured with
+.BR editor .
+The draft starts with header lines, then the separator line
+.PP
+.RS
+.B \-\-text follows this line\-\-
+.RE
+.PP
+(the one used by Emacs
+.BR message\-mode ),
+then the body. Header lines
+.BR From: ,
+.BR To: ,
+.BR Cc: ,
+.BR Bcc:
+and
+.B Subject:
+may be edited; each
+.BI "Attach: " path
+line attaches a file. Replies quote the original and keep threading
+headers; forwards carry the original attachments.
+.PP
+After the editor exits a review screen shows the message. Its keys:
+.TP
+.BR y ", " "C\-c C\-c"
+send (the message is also stored in the Sent folder)
+.TP
+.BR e ", " "C\-c C\-e"
+edit again
+.TP
+.BR a ", " "C\-c C\-a"
+attach a file (with file name completion)
+.TP
+.B D
+remove an attachment
+.TP
+.BR s ", " "C\-c C\-m s"
+toggle signing
+.TP
+.BR x ", " "C\-c C\-m c"
+toggle encryption (missing recipient keys are reported immediately)
+.TP
+.BR p ", " "C\-c C\-m p"
+switch between OpenPGP and S/MIME;
+.B "C\-c C\-m n"
+turns signing and encryption off
+.TP
+.BR P ", " "C\-c C\-d"
+postpone: save to the Drafts folder
+.TP
+.BR q ", " "C\-c C\-k"
+discard
+.PP
+With Emacs, open drafts in a
+.B message\-mode
+variant whose
+.B C\-c C\-c
+returns to hoopoe (an example is in the README):
+.PP
+.RS
+.nf
+(define\-derived\-mode hoopoe\-draft\-mode message\-mode "hoopoe"
+  (local\-set\-key (kbd "C\-c C\-c")
+    (lambda () (interactive) (save\-buffer) (server\-edit))))
+(add\-to\-list \(aqauto\-mode\-alist
+  \(aq("/hoopoe\-[^/]*\e\e.eml\e\e\(aq" . hoopoe\-draft\-mode))
+.fi
+.RE
+.SH SEARCH
+.BR s " or " /
+searches the current folder,
+.B M\-s
+all folders. Queries use Gmail syntax and are executed by the IMAP server,
+so the complete message bodies are searched, not only what hoopoe has
+loaded. On Gmail servers the query is passed through unchanged
+.RB ( X\-GM\-RAW ).
+Results are shown as a list (with a folder column for cross\-folder
+searches); matching words are highlighted in messages;
+.B q
+returns to the folder.
+.TP
+.IR word ", " \(dq "exact phrase" \(dq
+full text (headers and body)
+.TP
+.BR from: ", " to: ", " cc: ", " bcc: ", " subject: ", " body: ", " list: ", " filename:
+the respective field
+.TP
+.BR header: \fIName\fR=\fIvalue\fR
+any header
+.TP
+.BR is:unread ", " is:read ", " is:starred ", " is:flagged ", " is:answered ", " is:draft ", " is:deleted ", " is:forwarded
+message flags
+.TP
+.BR has:attachment ", " has:invite ", " has:pdf ", " has:image
+content
+.TP
+.BR after: ", " before: ", " on: \fIdate\fR
+dates such as
+.BR 2026\-12\-24 ,
+.BR 24.12.2026 ,
+.BR 2026/12/24 ,
+.BR today ,
+.BR yesterday ,
+.B mon
+\&...
+.TP
+.BR newer_than: ", " older_than: \fIN\fR{ d | w | m | y }
+relative dates
+.TP
+.BR larger: ", " smaller: \fIN\fR[ k | M | G ]
+message size
+.TP
+.BR in: \fIfolder\fR ", " in:anywhere
+search scope
+.TP
+.IB \- term ", " "a " OR " b" ", (" ... )
+negation, alternatives, grouping; terms are combined with AND.
+.PP
+.B C\-s
+is different: in the message list it filters the already loaded list
+instantly while you type (by sender, recipients and subject).
+.SS Searching inside a message
+In the message pane (after
+.BR "C\-x o" ,
+a click into the message, or in the zoomed view)
+.B C\-s
+and
+.B C\-r
+search the message as you type, like Emacs isearch: all matches are
+highlighted, the current one stands out and the echo area counts them
+.RB ( "[2/5] I\-search: word" ).
+.B C\-s
+/
+.B C\-r
+go to the next / previous match and wrap around after a failing search,
+.B C\-s C\-s
+repeats the previous search,
+.B DEL
+takes back a character,
+.B C\-w
+adds the rest of the word at the match,
+.B RET
+ends the search at the match and
+.B C\-g
+returns to where you started (on a failing search it first removes the
+part that does not match). Any other key ends the search and does its
+usual job. The search ignores case unless the string contains an upper
+case letter.
+.SH NEW MAIL
+When the server supports IMAP IDLE (RFC 2177) hoopoe keeps the connection
+idling on the current folder whenever you are not typing, so new messages,
+deletions and flag changes made elsewhere appear within about a second.
+Any command that needs the server ends the IDLE automatically and it is
+resumed when you pause; IDLE is renewed every 25 minutes. Without IDLE (or
+with
+.B idle = no
+in
+.BR [imap] )
+the folder is polled every
+.B check_interval
+seconds.
+.B g
+checks immediately at any time,
+.B G
+refreshes the folder list and unread counts. New mail rings the terminal
+bell and can run a
+.B notify_command
+(for example
+.BR notify\-send (1)).
+.SH CALENDAR
+.B TAB
+switches between mail and calendar. The calendar shows mini months and
+the selected day's events on the left and one of four views on the right:
+month
+.RB ( M ),
+week
+.RB ( W ),
+day
+.RB ( D )
+and agenda
+.RB ( A );
+.B v
+cycles through them. Navigation follows Emacs
+.BR calendar\-mode :
+.BR C\-f / C\-b
+day,
+.BR C\-n / C\-p
+week,
+.BR M\-} / M\-{
+month,
+.BR "C\-x ]" / "C\-x ["
+year,
+.B .
+today,
+.B o
+go to a date.
+.BR n / p
+select events,
+.B RET
+shows details.
+.PP
+.BR + " or " c
+opens the event form,
+.B e
+the same form for the selected event,
+.B E
+edits it as plain text in your editor,
+.B k
+deletes it (attendees receive a cancellation, or the organizer a
+decline),
+.B i
+answers an invitation stored in the calendar. Events that wait for your
+answer are marked
+.BR ? ,
+tentative ones
+.BR ~ ,
+cancelled ones are dimmed.
+.SS The event form
+One screen with every field: title, calendar, all day, start and end
+(date and time), repetition, location, invitees and notes. Each field
+says what it accepts, and what was understood appears next to it while
+you type ("Friday, 4 December 2026, 14:00", "1 h 30 min"), or why it was
+not. Dates may be written as
+.BR 2026\-12\-04 ,
+.BR 4.12.2026 ,
+.BR 4.12. ,
+.BR today ,
+.BR tomorrow ,
+a weekday
+.RB ( fri ),
+or relative
+.RB ( +3 ,
+.BR +2w );
+times as
+.BR 14:00 ,
+.BR 9.30 ,
+.BR 2pm ,
+.BR noon ;
+the end also as a duration
+.RB ( 90 ,
+.BR 1h30 ,
+.BR 2d ).
+On leaving a field its value is written out in full, so the form always
+shows what will be saved. Moving the start moves the end along.
+.TP
+.BR TAB " / " S\-TAB ", " C\-n " / " C\-p
+next / previous field.
+.TP
+.BR PgUp " / " PgDn ", " M\-p " / " M\-n ", wheel"
+a day, 15 minutes, or the next choice.
+.TP
+.BR SPC ", " left " / " right
+toggle all day, change calendar or repetition.
+.TP
+.B RET
+next field; in Invite it opens address completion, in Notes your editor
+for longer text, on Save and Cancel it does that.
+.TP
+.BR C\-c " " C\-c
+save (invitees are asked whether to send the invitation),
+.B C\-g
+cancel.
+.PP
+Below the fields the form lists what else happens that day and marks
+overlapping events.
+.SH MEETING INVITATIONS
+A message with an invitation shows a card: time (converted to your time
+zone), place, the online meeting link (Teams, Google Meet, Zoom, Webex,
+Jitsi; clickable and reachable with
+.BR TAB ),
+organizer and the answers so far, and the event's text if the mail does
+not already contain it. Click
+.BR Accept ,
+.B Tentative
+or
+.BR Decline ,
+or press
+.B i
+and
+.BR a ,
+.BR t ,
+.B d
+or
+.B s
+(show in the calendar). Accepting stores the event in the default
+calendar (or where it already is) and, after confirmation, sends a
+METHOD:REPLY to the organizer, from the address that was invited. An
+updated invitation says what changed since you answered (time, place,
+title, repetition). Replies to your own invitations show the answer and
+the attendee's comment, with a button that updates your event;
+cancellations offer to remove the event.
+.PP
+Invitations from Outlook / Exchange / Microsoft 365, Google Calendar,
+Apple Calendar and Thunderbird are understood, including Windows time
+zone names, recurring meetings with exceptions, updates and
+cancellations. Invitations hoopoe sends use the same structure as Google
+Calendar and Thunderbird (the calendar part inline in
+multipart/alternative and as an
+.I invite.ics
+attachment); times are given in your time zone with a VTIMEZONE, so
+recurring meetings keep their hour across daylight saving changes.
+.SH ENCRYPTION
+With GPGME support hoopoe decrypts PGP/MIME, inline PGP and S/MIME
+messages and verifies their signatures automatically, using your GnuPG
+keyrings
+.RB ( gpg (1)
+for OpenPGP,
+.BR gpgsm (1)
+for S/MIME). A coloured line below the headers reports the result: a good
+signature (and from whom), a bad signature (the message was altered), an
+unknown or untrusted key, or why decryption failed.
+.PP
+Signing and encryption are chosen per message in the review screen;
+defaults are set in the
+.B [crypto]
+section of
+.BR hoopoerc (5).
+Replies to encrypted messages are encrypted automatically, and encrypted
+messages are also encrypted to your own key so the copy in Sent stays
+readable. OpenPGP passphrases are asked in the minibuffer
+.RB ( "pinentry = loopback" );
+S/MIME passphrases are always asked by
+.BR gpg\-agent (1)'s
+pinentry.
+.SH REMOTE CONFIGURATION
+With
+.B remote_config =
+.I folder
+in the
+.B [general]
+section of the local file, hoopoe reads additional settings from the
+newest message in that IMAP folder after connecting; they override the
+local file. Edit them with
+.B M\-x edit\-config
+(the result is validated and stored as a new message, older versions are
+removed);
+.B M\-x upload\-config
+copies the whole local file to the server;
+.B M\-x reload\-config
+re\-reads both.
+.SH IMAGES
+Images are drawn as sixel graphics when the terminal supports them
+(detected automatically, or forced with
+.BR "images = sixel" ).
+Pictures embedded in HTML mail appear where the HTML puts them; other
+image attachments below the text. Remote pictures are never loaded by
+themselves: a note above the text counts them, and
+.B I
+.RB ( load\-remote\-images )
+fetches them for the current message. Decoding runs in a sandboxed
+process that accepts only PNG, JPEG, GIF and WebP; see
+.B images
+in
+.BR hoopoerc (5).
+With
+.BR xterm (1)
+start it with
+.B \-ti vt340
+or set
+.B XTerm*decTerminalID: vt340
+(and
+.B XTerm*numColorRegisters: 256
+for better colours).
+.SH KEY BINDINGS
+The bindings below are the defaults;
+.B C\-h b
+lists the active bindings of the current view and
+.B C\-h k
+describes a key. A numeric prefix
+.RB ( C\-u )
+multiplies movement commands.
+@KEYS@
+.SH ENVIRONMENT
+.TP
+.BR VISUAL ", " EDITOR
+Editor used when
+.B editor
+is not configured (fallback:
+.B "emacsclient \-c \-a \(aq\(aq"
+in a graphical session, which opens an Emacs window while hoopoe waits,
+otherwise
+.BR "emacsclient \-t \-a \(aq\(aq" ).
+.TP
+.BR XDG_CONFIG_HOME ", " XDG_DATA_HOME
+Base directories for the configuration and data files.
+.TP
+.B TMPDIR
+Directory for drafts and temporary attachment files.
+.TP
+.B GNUPGHOME
+GnuPG home directory used for encryption.
+.TP
+.B GPG_TTY
+Set by hoopoe to its terminal for gpg\-agent's pinentry.
+.TP
+.B TERM_PROGRAM
+WezTerm and iTerm.app are treated as sixel capable.
+.SH FILES
+.TP
+.I ~/.config/hoopoe/config
+configuration, see
+.BR hoopoerc (5)
+.TP
+.I ~/.local/share/hoopoe/hoopoe.log
+log file
+.TP
+.I ~/.local/share/hoopoe/calendar/
+default local calendar when none is configured
+.TP
+.I $TMPDIR/hoopoe\-*.eml
+drafts while they are being edited
+.SH EXIT STATUS
+0 on normal exit (also after writing the configuration template),
+1 if the configuration cannot be read or created, 2 for invalid options.
+.SH SEE ALSO
+.BR hoopoerc (5),
+.BR emacsclient (1),
+.BR gpg (1),
+.BR gpgsm (1),
+.BR w3m (1),
+.BR notify\-send (1),
+.BR vdirsyncer (1)
+.PP
+RFC 3501 (IMAP4rev1), RFC 2177 (IDLE), RFC 6154 (special\-use folders),
+RFC 5322 and RFC 2045\-2049 (messages), RFC 4791 (CalDAV), RFC 5545 and
+RFC 5546 (iCalendar, iTIP), RFC 3156 (PGP/MIME), RFC 8551 (S/MIME).
+.SH BUGS
+Threading of conversations is not implemented. One account per
+configuration file.

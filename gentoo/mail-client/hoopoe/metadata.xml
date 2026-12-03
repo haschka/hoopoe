@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<name>Thomas Haschka</name>
+	</maintainer>
+	<use>
+		<flag name="gpg">OpenPGP and S/MIME signing and encryption through <pkg>app-crypt/gpgme</pkg></flag>
+		<flag name="imagemagick">Built-in sixel image rendering through MagickWand (<pkg>media-gfx/imagemagick</pkg>)</flag>
+	</use>
+	<upstream>
+		<remote-id type="github">haschka/hoopoe</remote-id>
+	</upstream>
+</pkgmetadata>

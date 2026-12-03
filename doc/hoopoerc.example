@@ -1,0 +1,168 @@
+# hoopoe configuration
+#
+# Everything except [imap] (and [general] remote_config) may also live in
+# a remote configuration stored on the IMAP server: set remote_config
+# below and use M-x edit-config inside hoopoe.
+
+[general]
+# remote_config = Hoopoe-Config
+
+[identity]
+name  = Your Name
+email = you@example.org
+# aliases = you@other.example.org, y.name@example.org
+# signature_file = ~/.signature
+
+[imap]
+host = imap.example.org
+# tls: implicit (port 993), starttls (port 143) or none
+tls  = implicit
+# user = you@example.org
+# One of: password, password_command (first output line is used)
+password_command = pass show mail/example
+# auth: auto, plain, login, cram-md5, scram-sha-1, scram-sha-256,
+#       xoauth2, oauthbearer, external (client certificate)
+# auth = auto
+# oauth_token_command = oauth2-helper --token
+# tls_verify = yes
+# idle = yes               # IMAP IDLE: new mail appears instantly
+# ca_file = /etc/ssl/certs/ca-certificates.crt
+# cert = ~/.certs/me.pem
+# key  = ~/.certs/me.key
+
+[smtp]
+host = smtp.example.org
+# tls: starttls (port 587), implicit (port 465) or none
+tls  = starttls
+# user / password / password_command / auth default to the [imap] values
+# auth: auto, plain, login, cram-md5, xoauth2, oauthbearer, external
+
+[folders]
+# special folders are detected automatically (RFC 6154); override here
+# sent = Sent
+# drafts = Drafts
+# trash = Trash
+# save_sent = yes
+
+[ui]
+editor = emacsclient -c -a ''     # -c: own X window; -t: inside the terminal
+# html_command = auto      # auto: hoopoe's renderer; external: w3m, elinks
+#                          # or lynx; or a command reading html on stdin
+# html_width = 120         # widest line of rendered html (0: pane width)
+# open_command = xdg-open  # opens links
+# browser_command = firefox %s   # view-in-browser (b); default open_command
+# images = auto            # auto, sixel, off
+# sidebar = yes            # yes, no, or auto (shown on demand: C-x d / F9)
+# sidebar_width = 24
+# list_percent = 40
+# mouse = yes              # click, wheel, drag to select (copies to PRIMARY)
+# glyphs = unicode         # or ascii for fonts without box drawing
+# check_interval = 120    # polling when IDLE is unavailable
+# notify_command = notify-send hoopoe '%s'
+# week_start = monday
+# day_start_hour = 8
+
+# Calendars: any number of [calendar NAME] sections.
+[calendar personal]
+type = local
+path = ~/.local/share/hoopoe/calendar
+default = yes
+
+# [calendar work]
+# type = caldav
+# url  = https://cloud.example.org/remote.php/dav/calendars/me/work/
+# user = me
+# password_command = pass show caldav
+# color = blue
+
+[colors]
+# theme = default          # dark palette; 'terminal' uses only your 16 terminal colours
+# depth = auto             # auto (24-bit on xterm), truecolor, 256, 16
+# Palette:  accent accent2 warm good bad muted subtle frame panel ink
+# accent = #66ccff
+# Elements: fg [bg] [bold underline italic reverse]; colours are names,
+# colorN, #rrggbb or $palette entries, e.g.
+# selected = default $panel
+# unread   = default default bold
+
+[crypto]
+# protocol = openpgp        # or smime (default for new messages)
+# sign = no                 # sign new messages by default
+# encrypt = no              # encrypt new messages by default
+# reply_encrypted = yes     # encrypt replies to encrypted messages
+# pinentry = loopback       # ask passphrases inside hoopoe; 'agent' = gpg-agent pinentry
+# pgp_key = 0xFINGERPRINT   # default: key matching your address
+# smime_key = ...
+
+[keys]
+# Rebind keys:  <view>.<key sequence> = <command>   (view: mail, calendar, global)
+# mail.C-c C-r = reply-all
+
+# ---------------------------------------------------------------------------
+# Complete reference of the remaining options (defaults shown)
+# ---------------------------------------------------------------------------
+#
+# [identity]
+# signature = Thomas\nhttps://example.org     (\n becomes a line break)
+#
+# [imap]
+# port = 993           # 143 for starttls/none
+# timeout = 60
+#
+# [smtp]
+# port = 587           # 465 for implicit
+# user = ...           # defaults to the IMAP user
+# password = ...  / password_command = ...  / oauth_token_command = ...
+# tls_verify = yes
+#
+# [folders]
+# archive = Archive
+# delete_to_trash = yes  # 'd' moves to Trash; 'D' only marks deleted
+#
+# [smtp]
+# auth = none            # unauthenticated trusted relay
+#
+# [ui]
+# prefer_html = no
+# download_dir = ~/Downloads
+# max_messages = 3000    # newest N messages per folder (0 = all)
+# sort = newest-first    # or oldest-first
+# confirm_quit = yes
+# mark_read = yes
+# cell_size = 10x20      # terminal cell size in pixels, if not detected
+# copy_command = xclip -selection primary -in   # mouse selection -> PRIMARY
+# clipboard_command = xclip -selection clipboard -in   # M-w
+# paste_command = xclip -selection primary -out  # middle-click in prompts
+# osc52 = auto           # also set selections via the terminal
+#
+# [calendar NAME]
+# type = file | local | caldav
+# path = ~/calendar.ics          # file: one .ics with all events
+# path = ~/calendars/NAME        # local (vdir: one .ics per event)
+# url = https://...              # caldav: collection, principal or server URL
+# user / password / password_command / oauth_token_command
+# tls_verify = yes
+# ca_file = ...
+# readonly = no
+# default = no                   # new events and accepted invitations
+# color = blue                   # colour name, colorN or #rrggbb
+#
+# [colors]   element = fg [bg] [bold|underline|reverse|dim|italic]
+# colours: names, colorN, #rrggbb, or palette entries ($accent, $panel ...)
+# palette: accent accent2 warm good bad muted subtle frame grid panel ink
+# elements: normal, highlight, highlight2, dim, label, border, grid, title,
+# title_focus, badge, tab, tab_active, pill_ok, pill_warn, pill_bad,
+# pill_info, pill_alt, pill_off, hint, hint_key, selected,
+# selected_inactive, cursorbar, selection, unread, unread_mark, flagged,
+# deleted, date, from, subject, tag, attachment, folder, folder_count,
+# header_name, header_value, header_subject, quote1, quote2, quote3,
+# signature, url, match, error, warning, ok, invite, prompt, completion,
+# completion_selected, calendar_header, calendar_today, calendar_selected,
+# calendar_weekend, calendar_other_month, calendar_event, calendar_hour,
+# calendar_now
+#
+# [keys]   <view>.<keys> = <command>     view = mail | calendar | global
+# Key syntax: C-x, M-x, C-M-v, RET, TAB, SPC, DEL, ESC, <up>, <down>,
+# <left>, <right>, <prior>, <next>, <home>, <end>, <delete>, <f1>..<f12>
+# Commands: see C-h b or M-x inside hoopoe, or man hoopoe.
+# Every option is documented in man hoopoerc.

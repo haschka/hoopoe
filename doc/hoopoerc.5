@@ -1,0 +1,694 @@
+.TH HOOPOERC 5 "2026-12-02" "hoopoe 0.1.0" "File Formats"
+.SH NAME
+hoopoerc \- configuration file of the hoopoe mail and calendar client
+.SH SYNOPSIS
+.I ~/.config/hoopoe/config
+.br
+.I $XDG_CONFIG_HOME/hoopoe/config
+.SH DESCRIPTION
+.BR hoopoe (1)
+reads its settings from an INI style file. On first start a commented
+template is created. Lines have the form
+.PP
+.RS
+.nf
+# comment            (also ; comment)
+[section]
+key = value          # trailing comment
+key = "value with # or leading/trailing spaces"
+.fi
+.RE
+.PP
+Keys are case insensitive (except in
+.BR [keys] ).
+Values may be quoted with double or single quotes; unquoted values end at
+a
+.B #
+or
+.B ;
+that follows whitespace. Boolean values accept
+.BR yes / no ,
+.BR true / false ,
+.BR on / off ,
+.BR 1 / 0 .
+Paths may start with
+.BR ~/ .
+If a key appears more than once the last definition wins; the same rule
+lets a remote configuration override the local file (see
+.BR "[general] remote_config" ).
+.PP
+Secrets can be given literally
+.RB ( password )
+or, preferably, as a command whose first output line is used
+.RB ( password_command ,
+.BR oauth_token_command ),
+e.g.
+.B pass show mail/work
+or
+.BR "secret\-tool lookup service mail" .
+If no password is configured hoopoe asks for it once per session.
+.SH SECTIONS AND OPTIONS
+.SS [general]
+.TP
+.BI remote_config " folder"
+Name of an IMAP folder holding additional configuration. After
+connecting, hoopoe reads the newest message in this folder and applies
+its body as configuration on top of the local file. Use
+.B M\-x edit\-config
+to edit it and
+.B M\-x upload\-config
+to copy the local file there. Only connection settings
+.RB ( [imap] )
+must stay local.
+.SS [identity]
+.TP
+.BI name " text"
+Your real name, used in From headers and invitations.
+.TP
+.BI email " address"
+Your address. Also the default IMAP/SMTP user name and the default key
+for signing.
+.TP
+.BI aliases " address, ..."
+Further addresses that are yours: excluded from reply\-to\-all, used to
+find you among the attendees of invitations.
+.TP
+.BI signature " text"
+Signature appended to new messages;
+.B \en
+starts a new line. Overrides
+.BR signature_file .
+.TP
+.BI signature_file " path"
+File containing the signature.
+.SS [imap]
+.TP
+.BI host " name"
+IMAP server (required).
+.TP
+.BI port " number"
+Default 993 for implicit TLS, 143 otherwise.
+.TP
+.BR tls " implicit | starttls | none"
+Connection security. Default
+.BR implicit .
+With
+.B starttls
+hoopoe refuses to continue if the server does not offer STARTTLS.
+.TP
+.BI user " name"
+Login name; default: the
+.B email
+address.
+.TP
+.BR password ", " password_command
+Password or command printing it.
+.TP
+.BR oauth_token ", " oauth_token_command
+OAuth 2 bearer token (or command printing a fresh one) for XOAUTH2 /
+OAUTHBEARER.
+.TP
+.BR auth " auto | plain | login | cram\-md5 | scram\-sha\-1 | scram\-sha\-256 | xoauth2 | oauthbearer | external"
+SASL mechanism. With
+.B auto
+(default) an OAuth mechanism is used when a token is configured,
+otherwise the strongest of SCRAM\-SHA\-256, SCRAM\-SHA\-1, PLAIN and LOGIN
+that the server offers.
+.B external
+authenticates with the TLS client certificate.
+.TP
+.BI tls_verify " bool"
+Verify the server certificate and host name (default yes).
+.TP
+.BI ca_file " path"
+CA bundle instead of the system trust store.
+.TP
+.BR cert ", " key " \fIpath\fR"
+Client certificate and key (PEM) for TLS client authentication.
+.TP
+.BI timeout " seconds"
+Network timeout (default 60).
+.TP
+.BI idle " bool"
+Use IMAP IDLE when the server supports it so new mail appears immediately
+(default yes).
+.SS [smtp]
+.TP
+.BI host " name"
+Submission server; default: the IMAP host.
+.TP
+.BI port " number"
+Default 465 for implicit TLS, 587 otherwise.
+.TP
+.BR tls " starttls | implicit | none"
+Default
+.BR starttls .
+.TP
+.BR user ", " password ", " password_command ", " oauth_token ", " oauth_token_command
+As for IMAP. The user defaults to the IMAP user; the IMAP password is used
+when the user names match and no SMTP password is configured.
+.TP
+.BR auth " auto | plain | login | cram\-md5 | xoauth2 | oauthbearer | external | none"
+SASL mechanism (default
+.BR auto );
+.B none
+sends without logging in (for trusted relays).
+.TP
+.BR tls_verify ", " ca_file ", " cert ", " key ", " timeout
+As for IMAP.
+.SS [folders]
+Special folders are detected from the server's special\-use attributes
+(RFC 6154) and common names; these options override the detection.
+.TP
+.BR sent ", " drafts ", " trash ", " archive " \fIfolder\fR"
+Folder names.
+.TP
+.BI save_sent " bool"
+Store sent messages in the Sent folder (default yes).
+.TP
+.BI delete_to_trash " bool"
+.B d
+moves messages to Trash; when no, or inside Trash, it only marks them
+deleted (default yes).
+.SS [ui]
+.TP
+.BI editor " command"
+Editor for drafts and forms; the file name is appended. Default:
+.BR $VISUAL ,
+.BR $EDITOR ,
+or
+.B "emacsclient \-c \-a \(aq\(aq"
+under X or Wayland and
+.B "emacsclient \-t \-a \(aq\(aq"
+otherwise.
+When the command is
+.B emacsclient
+without
+.BR \-t ,
+.B \-nw
+or
+.B \-\-tty
+and a display is available, the editor opens in its own window: hoopoe
+stays on screen and waits until the buffer is finished with
+.BR "C\-x #" .
+Other editors take over the terminal while they run.
+.TP
+.BI html_command " command"
+How HTML mail is turned into text.
+.B auto
+(the default) uses hoopoe's own renderer: the document is parsed with
+libxml2 and laid out like Emacs' shr does \(em paragraphs filled to the
+pane width, bold, italic, headings and links kept as styles, lists with
+hanging indents, quotes as
+.BR "> " ,
+layout tables read as running text and real (data) tables laid out as
+aligned columns, embedded images placed where they appear (see
+.BR images ).
+Text that mail programs do not show is dropped: elements hidden by
+inline or simple
+.B <style>
+rules
+.RB ( display:none ,
+collapsed preheaders), the
+.B hidden
+attribute, tracking pixels, invisible padding characters.
+.B external
+uses the first of
+.BR w3m ,
+.B elinks
+and
+.B lynx
+that is installed,
+.B builtin
+a simple tag stripper; anything else is a command that reads UTF\-8 HTML
+on standard input and writes text
+.RB ( %w
+is replaced by the width). With external converters links stay
+clickable (hoopoe marks them with invisible characters before conversion
+and finds them in the output) but styles and images are lost; if the
+command fails or loses the marks, the tag stripper is used.
+.TP
+.BI html_width " columns"
+Widest line of rendered HTML (default 120; 0: the pane width). Long lines
+are hard to read; the HTML is rendered again when the pane gets narrower.
+.TP
+.BI browser_command " command"
+Used by
+.B view\-in\-browser
+.RB ( b )
+to show the HTML part in a web browser, only on request;
+.B %s
+is replaced by the file name, otherwise it is appended. The temporary file
+is removed when hoopoe exits. Default:
+.BR open_command .
+.BI prefer_html " bool"
+Show the HTML part of multipart/alternative messages (default no;
+.B w
+toggles).
+.TP
+.BI open_command " command"
+Opens attachments and links;
+.B mailto:
+links start a new message instead (default
+.BR xdg\-open ).
+.TP
+.BI download_dir " path"
+Default directory for saved attachments (default
+.IR ~/Downloads ).
+.TP
+.BR images " auto | sixel | off"
+Images as sixel graphics: detect sixel support, force it, or disable
+(default
+.BR auto ).
+Pictures embedded in HTML mail (\fBcid:\fR and \fBdata:\fR images) are
+shown where the HTML places them, no larger than the sender intended;
+pictures inside table columns, small icons, and other image attachments
+are shown below the text.
+Remote pictures (\fBhttp\fR, \fBhttps\fR) are never fetched by
+themselves \(em loading them tells the sender that and when the mail was
+read, and where from \(em a note above the text says how many there are;
+.B load\-remote\-images
+.RB ( I )
+fetches them for that message (at most 60, 8 MB each, without cookies or
+referrer, tracking pixels skipped).
+.IP
+Images come from strangers, so decoding is guarded: only PNG, JPEG, GIF
+and WebP are accepted (recognised by their contents, then decoded with
+exactly that decoder, so ImageMagick's script, vector and PostScript
+readers are never used), with limits on pixel size, memory and time, in
+a separate process that has no network, sees every file system
+read\-only (or is confined by Landlock), and is killed if it takes too
+long. The sixel data it produces is checked before it reaches the
+terminal.
+.TP
+.BI cell_size " W" x H
+Size of a terminal character cell in pixels, if the terminal does not
+report it.
+.TP
+.BI check_interval " seconds"
+Polling interval for new mail when IDLE is not available; 0 disables
+polling (default 120).
+.TP
+.BI notify_command " command"
+Run when new mail arrives.
+.B %s
+is replaced by a summary ("Sender: Subject" or a count),
+.B %f
+by the folder and
+.B %n
+by the number of new messages; the substitutions are shell\-quoted.
+Example:
+.BR "notify\-send hoopoe %s" .
+.TP
+.BI max_messages " n"
+Load only the newest
+.I n
+messages of a folder (default 3000; 0 loads all). Searches always cover
+the whole folder.
+.TP
+.BR sort " newest\-first | oldest\-first"
+Message list order.
+.TP
+.BI mark_read " bool"
+Mark messages read when they are displayed (default yes).
+.TP
+.BI confirm_quit " bool"
+Ask before quitting (default yes).
+.TP
+.BR sidebar " yes | no | auto"
+Show the folder pane at start (default
+.BR yes ).
+With
+.B auto
+it stays hidden until it is asked for
+.RB ( "C\-x d" ,
+.BR F9 ,
+or a click on the list title) and hides again once a folder is chosen.
+.TP
+.BI sidebar_width " columns"
+Default 24 (at most a quarter of the screen); the divider can also be
+dragged with the mouse.
+.TP
+.BI list_percent " percent"
+Height of the message list relative to the mail view (10\-90, default 40).
+.TP
+.BI mouse " bool"
+Mouse support (default yes): click to select, double\-click to open,
+wheel to scroll, drag the dividers to resize, drag in the message to
+select text. Hold Shift for the terminal's own selection.
+.TP
+.BR glyphs " unicode | ascii"
+Line drawing characters. hoopoe uses only box drawing characters, a
+block, a dot and a middle dot;
+.B ascii
+replaces these with plain ASCII for fonts that lack them (also chosen
+automatically in non\-UTF\-8 locales).
+.TP
+.BI copy_command " command"
+Puts text selected with the mouse into the PRIMARY selection; the text
+is written to its standard input. Default:
+.B wl\-copy \-\-primary
+under Wayland, otherwise
+.B xclip
+or
+.B xsel
+when available.
+.TP
+.BI clipboard_command " command"
+The same for the CLIPBOARD
+.RB ( M\-w ).
+.TP
+.BI paste_command " command"
+Prints the PRIMARY selection (middle\-click in the minibuffer). Default:
+.BR wl\-paste ,
+.BR xclip " or " xsel ;
+without one, the last text copied in hoopoe is pasted.
+.TP
+.BR osc52 " auto | yes | no"
+Also set selections through the terminal with the OSC 52 escape
+sequence (xterm, kitty, foot, WezTerm, tmux with set\-clipboard).
+.B auto
+uses it only when no copy command is available.
+.TP
+.BR week_start " monday | sunday"
+First day of the week in the calendar.
+.TP
+.BI day_start_hour " hour"
+First hour shown in week and day views (default 8).
+.SS "[calendar NAME]"
+Any number of calendars, each in its own section; NAME is shown in the
+interface. Without any calendar section a local calendar
+.I ~/.local/share/hoopoe/calendar/
+is used.
+.TP
+.BR type " file | local | caldav"
+.B file
+is a single iCalendar file holding all events,
+.B local
+a vdir directory (one .ics file per event, as used by vdirsyncer and khal),
+.B caldav
+a CalDAV server. If omitted, the type is
+.B caldav
+when
+.B url
+is set,
+.B file
+when
+.B path
+ends in
+.IR .ics ,
+otherwise
+.BR local .
+.TP
+.BI path " path"
+File or directory for
+.B file
+and
+.B local
+calendars; created when missing.
+.TP
+.BI url " URL"
+CalDAV calendar collection, principal or server URL; the calendar is
+discovered automatically (current\-user\-principal, calendar\-home\-set).
+When several calendars exist, one whose display name equals NAME is
+preferred.
+.TP
+.BR user ", " password ", " password_command ", " oauth_token ", " oauth_token_command
+CalDAV credentials (Basic, Digest, NTLM, Negotiate or Bearer).
+.TP
+.BR tls_verify ", " ca_file
+TLS settings for CalDAV.
+.TP
+.BI default " bool"
+New events and accepted invitations are stored here (the first writable
+calendar if none is marked).
+.TP
+.BI readonly " bool"
+Never modify this calendar.
+.TP
+.BI color " colour"
+Colour of the calendar's events (see
+.BR COLOURS ).
+.SS [crypto]
+.TP
+.BR protocol " openpgp | smime"
+Protocol for new messages (default
+.BR openpgp ).
+Replies use the protocol of the message they answer.
+.TP
+.BI sign " bool"
+Sign new messages by default (default no).
+.TP
+.BI encrypt " bool"
+Encrypt new messages by default (default no).
+.TP
+.BI reply_encrypted " bool"
+Encrypt replies and forwards of encrypted messages (default yes).
+.TP
+.BR pinentry " loopback | agent"
+.B loopback
+asks OpenPGP passphrases in hoopoe's minibuffer;
+.B agent
+leaves it to gpg\-agent's pinentry. S/MIME always uses gpg\-agent.
+.TP
+.BR pgp_key ", " smime_key " \fIkey\fR"
+Signing key (fingerprint, key id or address); default: the key matching
+your
+.BR email .
+.SS [colors]
+The default theme is a dark palette with a single cool accent for
+everything interactive, a warm complement for things that want
+attention, green for good news and red for bad; everything else is
+grey. It uses 24\-bit colour when the terminal supports it and the 256
+colour palette otherwise.
+.TP
+.BR theme " default | terminal"
+.B terminal
+uses only the terminal's own sixteen colours, so hoopoe follows your
+terminal theme exactly.
+.TP
+.BR depth " auto | truecolor | 256 | 16"
+Colour depth.
+.B auto
+uses 24\-bit colour when
+.B COLORTERM
+says so or the terminal is an xterm (through the
+.I xterm\-direct
+terminfo entry), otherwise what
+.B TERM
+reports.
+.PP
+The palette entries can be changed with a single colour each:
+.BR accent " (#66ccff), " accent2 " (#bea0ff), " warm " (#ffcc66), "
+.BR good " (#77dd99), " bad " (#ff6e6e), " muted " (#7a8590), "
+.BR subtle " (#96a0aa), " frame " (#56687a), " grid " (#2c3a46), "
+.BR panel " (#22303a, the selection background) and " ink
+(#0a1824, text on pills).
+.PP
+Elements take
+.RS
+.PP
+.IR foreground " [" background "] [" attributes ...]
+.RE
+.PP
+where a colour is
+.BR default ,
+a name
+.RB ( black ", " red ", " green ", " yellow ", " blue ", " magenta ", "
+.BR cyan ", " white ,
+.BR bright\- \fIcolour\fR,
+.BR gray ),
+.BI color N
+(0\-255),
+.BI # rrggbb
+or a palette entry such as
+.BR $accent ,
+and attributes are
+.BR bold ,
+.BR dim ,
+.BR italic ,
+.BR underline ,
+.BR reverse ,
+.BR blink ,
+.BR standout .
+Named colours are tuned to the palette in the default theme. The same
+colour values are accepted for
+.B color
+in calendar sections.
+.PP
+Elements:
+.BR normal ,
+.BR highlight ,
+.BR highlight2 ,
+.BR dim ,
+.BR label ,
+.BR border ,
+.BR grid ,
+.BR title ,
+.BR title_focus ,
+.BR badge ,
+.BR tab ,
+.BR tab_active ,
+.BR pill_ok ,
+.BR pill_warn ,
+.BR pill_bad ,
+.BR pill_info ,
+.BR pill_alt ,
+.BR pill_off ,
+.BR hint ,
+.BR hint_key ,
+.BR selected ,
+.BR selected_inactive ,
+.BR cursorbar ,
+.BR selection ,
+.BR unread ,
+.BR unread_mark ,
+.BR flagged ,
+.BR deleted ,
+.BR date ,
+.BR from ,
+.BR subject ,
+.BR tag ,
+.BR attachment ,
+.BR folder ,
+.BR folder_count ,
+.BR header_name ,
+.BR header_value ,
+.BR header_subject ,
+.BR quote1 ,
+.BR quote2 ,
+.BR quote3 ,
+.BR signature ,
+.BR url ,
+.BR match ,
+.BR error ,
+.BR warning ,
+.BR ok ,
+.BR invite ,
+.BR prompt ,
+.BR completion ,
+.BR completion_selected ,
+.BR calendar_header ,
+.BR calendar_today ,
+.BR calendar_selected ,
+.BR calendar_weekend ,
+.BR calendar_other_month ,
+.BR calendar_event ,
+.BR calendar_hour ,
+.BR calendar_now .
+.SS [keys]
+Each line binds a key sequence to a command:
+.RS
+.PP
+.IB view . keys " = " command
+.RE
+.PP
+where
+.I view
+is
+.BR mail ,
+.B calendar
+or
+.BR global .
+Key sequences are written like in Emacs and separated by spaces:
+.BR C\-x ,
+.BR M\-x ,
+.BR C\-M\-v ,
+.BR RET ,
+.BR TAB ,
+.BR SPC ,
+.BR DEL ,
+.BR ESC ,
+.BR <up> ,
+.BR <down> ,
+.BR <left> ,
+.BR <right> ,
+.BR <prior> ,
+.BR <next> ,
+.BR <home> ,
+.BR <end> ,
+.BR <delete> ,
+.BR <f1> " ... " <f12> ,
+or a single character. Commands are listed in
+.BR hoopoe (1)
+and with
+.B M\-x
+inside hoopoe. User bindings override the defaults.
+.SH EXAMPLES
+A university account with STARTTLS, a single calendar file and push
+notifications on the desktop:
+.PP
+.RS
+.nf
+[identity]
+name  = Ada Example
+email = ada@example.ac.at
+
+[imap]
+host = mail.example.ac.at
+port = 143
+tls  = starttls
+user = aexample
+password_command = pass show uni/mail
+
+[smtp]
+host = mail.example.ac.at
+port = 587
+tls  = starttls
+
+[ui]
+editor = emacsclient \-c \-a \(aq\(aq
+images = sixel
+notify_command = notify\-send hoopoe %s
+
+[calendar personal]
+type = file
+path = ~/calendar.ics
+default = yes
+
+[calendar work]
+type = caldav
+url  = https://cloud.example.org/remote.php/dav/
+user = ada
+password_command = pass show cloud
+color = magenta
+
+[crypto]
+protocol = smime
+sign = yes
+
+[colors]
+accent = #7fd4ff
+selected = default $panel bold
+
+[keys]
+mail.C\-c r = reply\-all
+mail.<f5> = refresh
+.fi
+.RE
+.PP
+Gmail with OAuth (the token helper is an external program):
+.PP
+.RS
+.nf
+[imap]
+host = imap.gmail.com
+user = you@gmail.com
+oauth_token_command = oauth2token you@gmail.com
+[smtp]
+host = smtp.gmail.com
+.fi
+.RE
+.SH FILES
+.TP
+.I ~/.config/hoopoe/config
+this file
+.TP
+.I doc/hoopoerc.example
+annotated example shipped with hoopoe
+.SH SEE ALSO
+.BR hoopoe (1),
+.BR gpg (1),
+.BR gpgsm (1),
+.BR notify\-send (1),
+.BR pass (1)
