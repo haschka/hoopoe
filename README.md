@@ -2,8 +2,9 @@
 
 *A terminal mail and calendar client for people who live in Emacs.*
 
-In the old legends the hoopoe is King Solomon's messenger bird. This one
-carries your mail and your meetings.
+Named after the hoopoe (*hudhud*), which in the Quran brings King Solomon
+news of the kingdom of Sheba and carries his letter to its queen
+(Surah An-Naml, 27:20–28). This one carries your mail and your meetings.
 
 ![hoopoe in xterm: folder pane, message list and an HTML message with an inline sixel image](doc/screenshots/mail.png)
 
