@@ -5,32 +5,13 @@
 In the old legends the hoopoe is King Solomon's messenger bird. This one
 carries your mail and your meetings.
 
-```
- hoopoe   Mail 4  Calendar                    me@example.org    IMAP  push plain   Thu 03 Dec 06:34
-╭─ Folders ─────────────┬─ Inbox  4 unread · 17 ──────────────────────────────────── newest first ─╮
-│▌ Inbox              4 │   Thomas Test       crypto test signed                    sig     Dec 02 ┃
-│  Sent                 │ ● Thomas Test       crypto test senc                  enc att     Dec 02 ┃
-│  Drafts               │ ● Thomas Test       crypto test enc                       enc     Dec 02 │
-│  Trash                │▌  Ada Lovelace      Invitation: Project kickoff @ Thu 3 Dec …     Dec 02 │
-│  Archive              │ ● Grace Hopper      Logo draft attached                   att     Dec 02 │
-│  Projects             │   Newsletter        Your weekly digest                            Dec 02 │
-│    Hoopoe             │   GitHub            [hoopoe] Pull request #42 merged              Dec 01 │
-│                       ├─ 4 of 17 ────────────────────────────────────────────────────────── top ─┤
-│                       │ Invitation: Project kickoff @ Thu 3 Dec 14:00                            ┃
-│                       │                                                                          ┃
-│                       │ From      Ada Lovelace <ada@analytical.org>                              ┃
-│                       │ To        Thomas Haschka <me@example.org>                                ┃
-│                       │ Date      Wednesday, 02 December 2026, 08:00                             ┃
-│                       │ Attached  invite.ics  432 B                                              ┃
-│                       │                                                                          ┃
-│                       │ ▌  INVITATION  Project kickoff                                           │
-│                       │ ▌ When:      Thu 2026-12-03 14:00–15:30 (CET)                            │
-│                       │ ▌ Where:     Room 4.21                                                   │
-│                       │ ▌ Organizer: Ada Lovelace <ada@analytical.org>                           │
-│                       │ ▌ Attendees:                                                             │
-╰───────────────────────┴──────────────────────────────────────────────────────────────────────────╯
- RET open   r reply   C compose   s search   d trash   j go to folder   C-x d folders   C-h b help
-```
+![hoopoe in xterm: folder pane, message list and an HTML message with an inline sixel image](doc/screenshots/mail.png)
+
+| Meeting invitation | Calendar, week view |
+|---|---|
+| ![An invitation card with Accept, Tentative and Decline](doc/screenshots/invitation.png) | ![The week view with the month overview and today's agenda](doc/screenshots/calendar.png) |
+
+*Screenshots: hoopoe in xterm (`-ti vt340` for sixel graphics) with a demo mailbox.*
 
 ## Features
 

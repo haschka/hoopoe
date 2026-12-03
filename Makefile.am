@@ -33,7 +33,9 @@ dist_man_MANS = doc/hoopoe.1 doc/hoopoerc.5
 dist_doc_DATA = README.md LICENSE doc/hoopoerc.example
 EXTRA_DIST = doc/hoopoe.1.in doc/gen-man-tables.py \
 	gentoo/mail-client/hoopoe/hoopoe-9999.ebuild \
-	gentoo/mail-client/hoopoe/metadata.xml
+	gentoo/mail-client/hoopoe/metadata.xml \
+	doc/screenshots/mail.png doc/screenshots/invitation.png \
+	doc/screenshots/calendar.png
 
 # regenerate the key binding tables of hoopoe(1) from the sources
 # (maintainer target; the generated page is distributed)

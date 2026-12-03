@@ -1084,12 +1084,18 @@ static void layout_body(int w)
         free(from); free(to); free(cc); free(subj); free(rt);
     }
 
-    /* attachments, one per line (calendar data is shown as the card) */
+    /* attachments, one per line (calendar data is shown as the card,
+     * images shown inside the html text are not repeated; both stay in
+     * the attachment menu) */
     int natt_shown = 0;
     for (size_t i = 0; i < b->natt; i++) {
         if (b->cal_ev && b->att[i]->type &&
             (!strcmp(b->att[i]->type, "text/calendar") || !strcmp(b->att[i]->type, "application/ics")))
             continue;
+        int inline_shown = 0;
+        for (size_t k = 0; k < b->nsrcs && !inline_shown; k++)
+            inline_shown = b->srcs[k].part == b->att[i] && b->srcs[k].used && b->srcs[k].sixel;
+        if (inline_shown) continue;
         char *hs = human_size(b->att[i]->body_len * 3 / 4);
         char *v = xasprintf("%s  %s", mime_part_name(b->att[i]), hs);
         add_header(natt_shown++ == 0 ? "Attached" : "", v, w, BL_ATTACH);
