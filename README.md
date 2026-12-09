@@ -223,6 +223,78 @@ part in your editor and stores it as a message in that IMAP folder.
 remote settings are loaded and override the local ones. You can then keep
 only the `[imap]` section locally on each machine.
 
+### TU Wien (Exchange via DavMail)
+
+TU Wien's mail and calendar (upTUdate) run on Microsoft Exchange. hoopoe
+reaches them through [DavMail](https://davmail.sourceforge.net/), which
+runs locally and offers IMAP, SMTP and CalDAV in front of Exchange Web
+Services. The examples below use the placeholder user `jdoe` and the
+address `jane.doe@tuwien.ac.at`. Put in your own.
+
+`~/.config/davmail.conf`:
+
+```properties
+davmail.mode=ExchangeEWS
+davmail.url=https://mail.intern.tuwien.ac.at/owa
+davmail.server=true
+
+# listen on localhost only: the local side is not encrypted
+davmail.bindAddress=127.0.0.1
+davmail.imapPort=1143
+davmail.smtpPort=1025
+davmail.caldavPort=1080
+davmail.carddavPort=1080
+davmail.imapSSL=false
+davmail.smtpSSL=false
+
+davmail.logFilePath=/tmp/davmail.log
+```
+
+Start it with `davmail ~/.config/davmail.conf` and leave it running.
+
+`~/.config/hoopoe/config`:
+
+```ini
+[identity]
+name  = Jane Doe
+email = jane.doe@tuwien.ac.at
+
+[imap]
+host = 127.0.0.1
+port = 1143
+tls  = none
+user = jdoe@intern.tuwien.ac.at
+auth = login
+
+[smtp]
+host = 127.0.0.1
+port = 1025
+tls  = none
+user = jdoe@intern.tuwien.ac.at
+auth = login
+
+[calendar tuwien]
+type = caldav
+url  = http://127.0.0.1:1080/users/jane.doe@tuwien.ac.at/calendar/
+user = jdoe@intern.tuwien.ac.at
+default = yes
+```
+
+Notes:
+
+* Log in as `<user>@intern.tuwien.ac.at` everywhere, including the
+  calendar. The `INTERN\<user>` form gets `401 Unauthorized` from CalDAV.
+* The calendar URL contains your email address, not the login name.
+* When no password is configured, hoopoe asks for the IMAP password once
+  per session. SMTP and CalDAV reuse it when their `user` is the same as
+  the IMAP user. A calendar with a different user gets its own prompt.
+  To avoid the prompt, use `password_command`, e.g.
+  `password_command = pass show tuwien`.
+* `tls = none` is safe here only because DavMail listens on `127.0.0.1`.
+  DavMail talks to Exchange over HTTPS.
+* If the login fails, check `/tmp/davmail.log` and
+  `~/.local/share/hoopoe/hoopoe.log`.
+
 ## Key bindings (selection)
 
 `C-h b` shows every binding for the current view. `C-h k` describes a key.

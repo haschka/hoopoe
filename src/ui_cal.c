@@ -110,9 +110,35 @@ static void instances_for(time_t from, time_t to)
     inst_gen = cal_gen;
 }
 
+/* CalDAV calendars with a user but no password/token: reuse the IMAP
+ * password when the user names match (like SMTP), else ask once. Without
+ * this an empty password is sent and the server answers 401. */
+static void ensure_cal_secrets(void)
+{
+    for (size_t i = 0; i < A->cal.ncals; i++) {
+        calendar_t *c = &A->cal.cals[i];
+        if (c->type != CAL_CALDAV || c->pass || !str_empty(c->oauth_token) || str_empty(c->user))
+            continue;
+        if (A->s.imap.pass && A->s.imap.user && str_ieq(c->user, A->s.imap.user)) {
+            c->pass = xstrdup(A->s.imap.pass);
+            continue;
+        }
+        /* same user as an earlier calendar: don't ask twice */
+        for (size_t j = 0; j < i && !c->pass; j++)
+            if (A->cal.cals[j].type == CAL_CALDAV && A->cal.cals[j].pass &&
+                str_ieq(A->cal.cals[j].user, c->user))
+                c->pass = xstrdup(A->cal.cals[j].pass);
+        if (c->pass) continue;
+        char *p = xasprintf("CalDAV password for %s (%s): ", c->user, c->name);
+        c->pass = ui_read_password(p);
+        free(p);
+    }
+}
+
 void cal_ensure_loaded(int force)
 {
     if (!A->cal.ncals) return;
+    ensure_cal_secrets();
     time_t sel = A->cal_sel ? A->cal_sel : day_start(time(NULL));
     if (!force && A->cal_loaded && sel >= add_days(A->cal.loaded_from, 40) &&
         sel < add_days(A->cal.loaded_to, -40))
