@@ -223,34 +223,15 @@ part in your editor and stores it as a message in that IMAP folder.
 remote settings are loaded and override the local ones. You can then keep
 only the `[imap]` section locally on each machine.
 
-### TU Wien (Exchange via DavMail)
+### TU Wien (Exchange)
 
 TU Wien's mail and calendar (upTUdate) run on Microsoft Exchange. hoopoe
-reaches them through [DavMail](https://davmail.sourceforge.net/), which
-runs locally and offers IMAP, SMTP and CalDAV in front of Exchange Web
-Services. The examples below use the placeholder user `jdoe` and the
-address `jane.doe@tuwien.ac.at`. Put in your own.
-
-`~/.config/davmail.conf`:
-
-```properties
-davmail.mode=ExchangeEWS
-davmail.url=https://mail.intern.tuwien.ac.at/owa
-davmail.server=true
-
-# listen on localhost only: the local side is not encrypted
-davmail.bindAddress=127.0.0.1
-davmail.imapPort=1143
-davmail.smtpPort=1025
-davmail.caldavPort=1080
-davmail.carddavPort=1080
-davmail.imapSSL=false
-davmail.smtpSSL=false
-
-davmail.logFilePath=/tmp/davmail.log
-```
-
-Start it with `davmail ~/.config/davmail.conf` and leave it running.
+talks IMAP and SMTP to the Exchange server directly. Exchange has no
+CalDAV, so the calendar goes through
+[DavMail](https://davmail.sourceforge.net/), which runs locally and
+translates CalDAV to Exchange Web Services. The examples below use the
+placeholder user `jdoe` and the address `jane.doe@tuwien.ac.at`. Put in
+your own.
 
 `~/.config/hoopoe/config`:
 
@@ -260,16 +241,17 @@ name  = Jane Doe
 email = jane.doe@tuwien.ac.at
 
 [imap]
-host = 127.0.0.1
-port = 1143
-tls  = none
+host = mail.intern.tuwien.ac.at
+port = 993
+tls  = implicit
 user = jdoe@intern.tuwien.ac.at
-auth = login
+auth = plain
+idle = yes
 
 [smtp]
-host = 127.0.0.1
-port = 1025
-tls  = none
+host = mail.intern.tuwien.ac.at
+port = 587
+tls  = starttls
 user = jdoe@intern.tuwien.ac.at
 auth = login
 
@@ -279,6 +261,31 @@ url  = http://127.0.0.1:1080/users/jane.doe@tuwien.ac.at/calendar/
 user = jdoe@intern.tuwien.ac.at
 default = yes
 ```
+
+`~/.config/davmail.conf` (only needed for the calendar):
+
+```properties
+davmail.mode=ExchangeEWS
+davmail.url=https://mail.intern.tuwien.ac.at/owa
+davmail.server=true
+
+# listen on localhost only: the local side is not encrypted
+davmail.bindAddress=127.0.0.1
+davmail.caldavPort=1080
+# empty ports switch DavMail's IMAP and SMTP off: hoopoe does not need them
+davmail.imapPort=
+davmail.smtpPort=
+
+davmail.logFilePath=/tmp/davmail.log
+davmail.logFileSize=1MB
+# DavMail logs at DEBUG by default
+log4j.rootLogger=WARN
+log4j.logger.davmail=WARN
+log4j.logger.httpclient.wire=WARN
+log4j.logger.org.apache.http=WARN
+```
+
+Start it with `davmail ~/.config/davmail.conf` and leave it running.
 
 Notes:
 
@@ -290,10 +297,11 @@ Notes:
   the IMAP user. A calendar with a different user gets its own prompt.
   To avoid the prompt, use `password_command`, e.g.
   `password_command = pass show tuwien`.
-* `tls = none` is safe here only because DavMail listens on `127.0.0.1`.
-  DavMail talks to Exchange over HTTPS.
-* If the login fails, check `/tmp/davmail.log` and
-  `~/.local/share/hoopoe/hoopoe.log`.
+* Use IMAP directly rather than DavMail's IMAP: DavMail fetches every
+  message from Exchange one by one (about 20 headers a second), so
+  opening a large folder through it takes minutes.
+* If the login fails, check `~/.local/share/hoopoe/hoopoe.log` and, for
+  the calendar, `/tmp/davmail.log`.
 
 ## Key bindings (selection)
 

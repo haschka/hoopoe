@@ -253,6 +253,8 @@ struct imap {
     int idling;        /* an IDLE command is in progress (RFC 2177) */
     char idle_tag[16];
     time_t idle_since;
+    imap_progress_fn progress; /* header fetch progress, or NULL */
+    void *progress_ud;
 };
 
 /* response */
@@ -2194,7 +2196,14 @@ static int fetch_hdr_cb(imap_t *im, inode *d, void *ud)
         *c->out = xrealloc(*c->out, c->cap * sizeof(imap_msg));
     }
     (*c->out)[(*c->n)++] = m;
+    if (im->progress) im->progress(im->progress_ud, *c->n - c->start_n);
     return 0;
+}
+
+void imap_set_progress(imap_t *im, imap_progress_fn fn, void *ud)
+{
+    im->progress = fn;
+    im->progress_ud = ud;
 }
 
 int imap_fetch_headers(imap_t *im, const char *uidset, imap_msg **out, size_t *n)

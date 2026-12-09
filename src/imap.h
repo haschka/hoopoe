@@ -92,6 +92,10 @@ const char *imap_selected(imap_t *im); /* raw name or NULL */
  *   BODY.PEEK[HEADER.FIELDS (...)]) for the selected folder.
  * uidset e.g. "1:*". Results are appended in server order. */
 int imap_fetch_headers(imap_t *im, const char *uidset, imap_msg **out, size_t *n);
+/* called by imap_fetch_headers for each message received (done counts from
+ * 1 per fetch); fn NULL switches it off */
+typedef void (*imap_progress_fn)(void *ud, size_t done);
+void imap_set_progress(imap_t *im, imap_progress_fn fn, void *ud);
 /* fetch the full raw message (BODY.PEEK[]); does not set \Seen */
 int imap_fetch_message(imap_t *im, unsigned uid, char **raw, size_t *len);
 /* refresh flags: calls cb for each (uid, flags) pair */

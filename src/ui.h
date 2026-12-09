@@ -130,6 +130,9 @@ void ui_message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void ui_error(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* show a message and update the screen immediately (before blocking) */
 void ui_busy(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* a progress bar in the echo line behind the current ui_busy text;
+ * total 0 removes it. Redraws at most every 50 ms. */
+void ui_progress(size_t done, size_t total);
 
 /* completion callback: fill cands for input; *replace_from is the byte
  * offset in input that a chosen candidate replaces (default 0) */

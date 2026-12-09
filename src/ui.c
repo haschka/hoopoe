@@ -1294,6 +1294,7 @@ void ui_dispatch_key(int key)
  * ====================================================================== */
 
 static int busy_now; /* a blocking operation is running (status pill) */
+static size_t prog_done, prog_total; /* echo-line progress bar (total 0: none) */
 
 static void echo_set(int kind, const char *fmt, va_list ap)
 {
@@ -1301,6 +1302,7 @@ static void echo_set(int kind, const char *fmt, va_list ap)
     for (char *p = echo_buf; *p; p++)
         if (*p == '\n' || *p == '\r' || *p == '\t') *p = ' ';
     echo_kind = kind;
+    prog_total = 0;
     echo_attr = kind == ECHO_ERROR ? sty(C_ERROR) : kind == ECHO_BUSY ? sty(C_WARN) : sty(C_NORMAL);
     echo_sticky = 1;
 }
@@ -1338,6 +1340,78 @@ void ui_busy(const char *fmt, ...)
         draw_echo();
         refresh();
     }
+}
+
+void ui_progress(size_t done, size_t total)
+{
+    static struct timespec last;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int fresh = prog_total != total || done >= total;
+    prog_done = done > total ? total : done;
+    prog_total = total;
+    if (!total || isendwin()) return;
+    long ms = (now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000;
+    if (!fresh && ms < 50) return;
+    last = now;
+    draw_echo();
+    refresh();
+}
+
+/* one filled cell of the progress bar: a gradient from a deep shade of
+ * the accent at the tail to the accent itself at the head (as in qe) */
+static int bar_cell_attr(int i, int n)
+{
+    if (!has_colors()) return A_REVERSE;
+    int acc = token_named("accent"), panel = token_named("panel");
+    int fg = acc, at = 0;
+    if (depth == DEPTH_DIRECT && (acc & UI_RGB) && (panel & UI_RGB)) {
+        /* 16 steps keep the number of colour pairs small */
+        int step = n > 1 ? i * 15 / (n - 1) : 15;
+        fg = UI_RGB | rgb_mix(acc & 0xffffff, panel & 0xffffff, 35 + step * 65 / 15);
+    }
+    int f = resolve(fg, 0, &at), b = resolve(panel, 1, &at);
+    return (int)COLOR_PAIR(pair_for(f, b)) | at;
+}
+
+static int bar_track_attr(void)
+{
+    if (!has_colors()) return A_NORMAL;
+    int at = 0;
+    int b = resolve(token_named("panel"), 1, &at);
+    return (int)COLOR_PAIR(pair_for(-1, b)) | at;
+}
+
+/* label, bar filled to an eighth of a cell, and "done / total" */
+static void draw_progress(int y)
+{
+    static const char *eighth[8] = {"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"};
+    int ascii = G.h[0] == '-';
+    char cnt[64];
+    snprintf(cnt, sizeof(cnt), "%zu / %zu", prog_done, prog_total);
+    int cw = (int)strlen(cnt);
+    int x = 1;
+    int lw = u8_width(echo_buf);
+    if (lw > COLS / 3) lw = COLS / 3;
+    x += put_str_ell(y, x, lw, echo_attr, echo_buf) + 2;
+    int w = COLS - x - cw - 3;
+    if (w > 60) w = 60;
+    if (w < 4) {
+        put_str(y, x, COLS - x - 1, sty(C_DIM), cnt);
+        return;
+    }
+    long e = (long)((double)prog_done / (double)prog_total * w * 8 + 0.5);
+    if (e > (long)w * 8) e = (long)w * 8;
+    int full = (int)(e / 8), rem = ascii ? 0 : (int)(e % 8);
+    /* the gradient spans the filled part, so the moving head is always the accent */
+    int n = full + (rem ? 1 : 0);
+    for (int i = 0; i < full; i++)
+        put_str(y, x + i, 1, bar_cell_attr(i, n), ascii ? "#" : "█");
+    if (rem) put_str(y, x + full, 1, bar_cell_attr(n - 1, n), eighth[rem]);
+    int track = bar_track_attr();
+    for (int i = full + (rem ? 1 : 0); i < w; i++)
+        put_str(y, x + i, 1, track, ascii && !has_colors() ? "." : " ");
+    put_str(y, x + w + 2, cw, sty(C_DIM), cnt);
 }
 
 /* ======================================================================
@@ -1468,6 +1542,10 @@ static void draw_echo(void)
 {
     int y = LINES - 1;
     fill(y, 0, COLS, sty(C_NORMAL));
+    if (echo_kind == ECHO_BUSY && prog_total && echo_buf[0]) {
+        draw_progress(y);
+        return;
+    }
     if (echo_buf[0]) {
         int x = 1;
         if (echo_kind == ECHO_ERROR) x += put_pill(y, x, COLS - x, C_PILL_BAD, "error") + 1;

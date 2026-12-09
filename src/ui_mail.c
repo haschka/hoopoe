@@ -258,6 +258,21 @@ static void collect_addresses(void)
     }
 }
 
+static void hdr_progress(void *ud, size_t done)
+{
+    ui_progress(done, *(size_t *)ud);
+}
+
+/* imap_fetch_headers with a progress bar of `total` messages */
+static int fetch_headers_progress(const char *set, size_t total, imap_msg **out, size_t *n)
+{
+    imap_set_progress(A->imap, hdr_progress, &total);
+    int r = imap_fetch_headers(A->imap, set, out, n);
+    imap_set_progress(A->imap, NULL, NULL);
+    ui_progress(0, 0);
+    return r;
+}
+
 static int fetch_folder_headers(int idx, imap_msg **out, size_t *n)
 {
     unsigned exists = 0;
@@ -277,7 +292,8 @@ static int fetch_folder_headers(int idx, imap_msg **out, size_t *n)
         }
         free(uids);
     }
-    int r = imap_fetch_headers(A->imap, set ? set : "1:*", out, n);
+    size_t total = set ? (size_t)A->s.max_messages : exists;
+    int r = fetch_headers_progress(set ? set : "1:*", total, out, n);
     free(set);
     if (r < 0) ui_error("Fetching headers failed: %s", imap_error(A->imap));
     return r;
@@ -2546,7 +2562,7 @@ static void search_folder(int f, const search_query *q, int gmail, result_set *r
     free(uids);
     imap_msg *got = NULL;
     size_t ng = 0;
-    if (imap_fetch_headers(A->imap, set, &got, &ng) == 0 && ng) {
+    if (fetch_headers_progress(set, nu - off, &got, &ng) == 0 && ng) {
         rs->msgs = xrealloc(rs->msgs, (rs->n + ng) * sizeof(imap_msg));
         rs->folder = xrealloc(rs->folder, (rs->n + ng) * sizeof(int));
         for (size_t i = 0; i < ng; i++) {
