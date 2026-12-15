@@ -152,6 +152,8 @@ extern struct app *A;
 /* ---- main.c ---------------------------------------------------------- */
 int app_connect(void);                    /* (re)connect IMAP */
 int app_load_folders(void);
+void app_initial_load(const char *start_folder); /* after connect: folders, first folder */
+int app_can_connect_silently(void);       /* connecting would not prompt */
 int remote_config_fetch(char **text);     /* 0 ok (text may be NULL if none) */
 int remote_config_store(const char *text);
 void app_apply_config(void);              /* rebuild settings from A->cfg */
@@ -162,6 +164,7 @@ void addrbook_add_list(const char *addrs);
 /* ---- ui_mail.c ------------------------------------------------------- */
 void mail_draw(int y, int x, int h, int w);
 void mail_idle(void);
+void mail_check_inbox(void);               /* refresh INBOX count when not shown */
 int mail_push_active(void);                /* IMAP IDLE running */
 int mail_open_folder(int idx);
 void mail_reload(int keep_sel);

@@ -200,6 +200,32 @@ int app_connect(void)
     return 0;
 }
 
+static void load_remote_config(void);
+
+/* after a successful connect: load what a startup without a server could
+ * not (folder list, first folder), or bring the open folder up to date */
+void app_initial_load(const char *start_folder)
+{
+    if (!A->nfolders) {
+        load_remote_config();
+        ui_busy("Loading folders…");
+        app_load_folders();
+        int f = start_folder ? folder_find(start_folder) : folder_special(FOLDER_INBOX);
+        if (f < 0 && A->nfolders) f = 0;
+        if (f >= 0) mail_open_folder(f);
+    } else if (A->cur_folder >= 0) {
+        mail_reload(1);
+    }
+}
+
+/* whether app_connect() can run without asking the user anything */
+int app_can_connect_silently(void)
+{
+    if (str_empty(A->s.imap.host)) return 0;
+    return A->s.imap.pass || A->s.imap.oauth_token || A->s.imap.auth == IMAP_AUTH_EXTERNAL ||
+           cfg_get(&A->cfg, "imap", "password") || cfg_get(&A->cfg, "imap", "oauth_token");
+}
+
 /* ======================================================================
  * remote configuration
  * ====================================================================== */
@@ -590,12 +616,7 @@ int main(int argc, char **argv)
     ui_redraw();
 
     if (app_connect() == 0) {
-        load_remote_config();
-        ui_busy("Loading folders…");
-        app_load_folders();
-        int f = start_folder ? folder_find(start_folder) : folder_special(FOLDER_INBOX);
-        if (f < 0 && A->nfolders) f = 0;
-        if (f >= 0) mail_open_folder(f);
+        app_initial_load(start_folder);
         if (start_search) mail_search(start_search);
     }
     if (A->view == VIEW_CAL) cal_ensure_loaded(0);

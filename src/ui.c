@@ -2810,6 +2810,7 @@ void ui_main_loop(void)
             if (A->s.check_interval > 0 && now - A->last_check >= A->s.check_interval) {
                 A->last_check = now;
                 if (!mail_push_active()) mail_check_new(1);
+                mail_check_inbox();
             }
             if (now / 60 != last_minute) last_minute = now / 60; /* clock redraw */
             continue;

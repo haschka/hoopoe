@@ -87,6 +87,9 @@ void imap_folders_free(imap_folder *f, size_t n);
 /* SELECT (or EXAMINE if readonly). name is the raw wire name. */
 int imap_select(imap_t *im, const char *name, int readonly, unsigned *exists);
 const char *imap_selected(imap_t *im); /* raw name or NULL */
+/* return and clear the pending change flag (see imap_noop) without a
+ * round trip, e.g. right after loading a folder from scratch */
+int imap_take_changed(imap_t *im);
 
 /* UID FETCH <uidset> (UID FLAGS INTERNALDATE RFC822.SIZE
  *   BODY.PEEK[HEADER.FIELDS (...)]) for the selected folder.

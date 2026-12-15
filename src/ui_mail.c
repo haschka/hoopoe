@@ -280,6 +280,8 @@ static int fetch_folder_headers(int idx, imap_msg **out, size_t *n)
         ui_error("Cannot open %s: %s", A->folders[idx].display, imap_error(A->imap));
         return -1;
     }
+    /* loaded from scratch now: changes up to here are covered */
+    imap_take_changed(A->imap);
     *out = NULL;
     *n = 0;
     if (exists == 0) return 0;
@@ -372,13 +374,17 @@ static void flags_cb(unsigned uid, unsigned flags, void *ud)
         }
 }
 
-static void notify_new(size_t n, const imap_msg *last);
+static void notify_new(size_t n, const imap_msg *last, int fidx);
 
 void mail_check_new(int quiet)
 {
     if (!A->imap) {
-        if (quiet) return;
+        /* not connected (e.g. started offline): retry in the background as
+         * long as that needs no password prompt */
+        if (quiet && !app_can_connect_silently()) return;
         if (app_connect() < 0) return;
+        app_initial_load(NULL);
+        return;
     }
     if (A->cur_folder < 0) { /* search results: just keep alive */
         int ch;
@@ -450,11 +456,30 @@ void mail_check_new(int quiet)
     if (newcount) {
         ui_message("%zu new message%s", newcount, newcount == 1 ? "" : "s");
         beep();
-        notify_new(newcount, A->nmsgs ? &A->msgs[A->nmsgs - 1] : NULL);
+        notify_new(newcount, A->nmsgs ? &A->msgs[A->nmsgs - 1] : NULL, A->cur_folder);
     } else if (!quiet) {
         ui_message("No new mail");
     }
     if (!A->body) selection_changed();
+}
+
+/* IDLE and NOOP only watch the open folder: while another folder (or a
+ * search) is shown, ask the server about INBOX now and then so that its
+ * unread count stays current and new mail there is announced */
+void mail_check_inbox(void)
+{
+    if (!A->imap) return;
+    int f = folder_special(FOLDER_INBOX);
+    if (f < 0 || f == A->cur_folder || A->folders[f].noselect) return;
+    int before = A->folders[f].unseen;
+    if (imap_status(A->imap, &A->folders[f]) < 0) return;
+    int after = A->folders[f].unseen;
+    if (before >= 0 && after > before) {
+        int n = after - before;
+        ui_message("%d new message%s in %s", n, n == 1 ? "" : "s", A->folders[f].display);
+        beep();
+        notify_new((size_t)n, NULL, f);
+    }
 }
 
 /* ======================================================================
@@ -720,12 +745,12 @@ int mail_push_active(void)
     return A->imap && imap_idling(A->imap);
 }
 
-static void notify_new(size_t n, const imap_msg *last)
+static void notify_new(size_t n, const imap_msg *last, int fidx)
 {
     if (str_empty(A->s.notify_command) || !n) return;
     char cnt[32];
     snprintf(cnt, sizeof(cnt), "%zu", n);
-    const char *folder = A->cur_folder >= 0 ? A->folders[A->cur_folder].display : "";
+    const char *folder = fidx >= 0 ? A->folders[fidx].display : "";
     char *summary = n == 1 && last
                         ? xasprintf("%s: %s", last->from_name ? last->from_name : "?",
                                     last->subject ? last->subject : "")
@@ -3720,11 +3745,6 @@ static void cmd_backward_link(void) { link_step(-1, "other-pane"); }
 
 static void cmd_refresh(void)
 {
-    if (!A->imap) {
-        if (app_connect() < 0) return;
-        if (A->cur_folder >= 0) mail_open_folder(A->cur_folder);
-        return;
-    }
     mail_check_new(0);
 }
 

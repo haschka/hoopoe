@@ -247,8 +247,16 @@ struct imap {
     char *sel;
     int sel_ro;
     unsigned long exists;
+    unsigned long uidnext; /* from [UIDNEXT n] of the current selection, 0: unknown */
     int changed;
-    int quiet; /* own command: don't report EXISTS/EXPUNGE/FETCH as changes */
+    /* own command running: Q_FETCH hides the FETCH responses it produces,
+     * Q_EXPUNGE also the EXPUNGEs. New messages (EXISTS growing) are always
+     * reported: they can arrive piggybacked on any command's response. */
+    int quiet;
+    /* state of mailboxes selected earlier, so that coming back to one can
+     * tell whether it changed while another one was selected */
+    struct mbstate { char *name; unsigned long exists, uidnext; int dirty; } *mbs;
+    size_t nmbs;
     rbuf rb;
     int idling;        /* an IDLE command is in progress (RFC 2177) */
     char idle_tag[16];
@@ -256,6 +264,8 @@ struct imap {
     imap_progress_fn progress; /* header fetch progress, or NULL */
     void *progress_ud;
 };
+
+enum { Q_NONE, Q_FETCH, Q_EXPUNGE };
 
 /* response */
 enum { R_UNTAGGED, R_TAGGED, R_CONT };
@@ -396,6 +406,8 @@ static void handle_resp_code(imap_t *im, const char *text)
     if (!end) return;
     if (strncasecmp(text + 1, "CAPABILITY ", 11) == 0)
         caps_set_from(im, text + 12, (size_t)(end - text - 12));
+    else if (strncasecmp(text + 1, "UIDNEXT ", 8) == 0)
+        im->uidnext = strtoul(text + 9, NULL, 10);
 }
 
 /* generic processing of untagged data */
@@ -414,11 +426,11 @@ static void handle_untagged_data(imap_t *im, inode *d)
     if (node_num(d, &num) == 0 && d->next) {
         inode *w = d->next;
         if (node_is(w, "EXISTS")) {
-            if (!im->quiet && num != im->exists) im->changed = 1;
+            if (num > im->exists || (!im->quiet && num != im->exists)) im->changed = 1;
             im->exists = (unsigned long)num;
         } else if (node_is(w, "EXPUNGE")) {
             if (im->exists) im->exists--;
-            if (!im->quiet) im->changed = 1;
+            if (im->quiet < Q_EXPUNGE) im->changed = 1;
         } else if (node_is(w, "RECENT")) {
             if (!im->quiet && num > 0) im->changed = 1;
         } else if (node_is(w, "FETCH")) {
@@ -486,7 +498,7 @@ typedef int (*resp_cb)(imap_t *im, inode *data, void *ud);
  * or NULL to cancel ("*") */
 typedef char *(*cont_cb)(imap_t *im, const char *text, void *ud);
 
-enum { EX_RETRY = 1, EX_QUIET = 2, EX_SENSITIVE = 4 };
+enum { EX_RETRY = 1, EX_QUIET = 2, EX_SENSITIVE = 4, EX_QUIET_EXPUNGE = 8 };
 enum { RC_OK = 0, RC_NO = -1, RC_CONN = -2 };
 
 static int conn_write(imap_t *im, const char *s, size_t n)
@@ -649,8 +661,9 @@ static int reconnect(imap_t *im)
         char *q = imap_quote(im->sel);
         char *cmd = xasprintf("%s %s", im->sel_ro ? "EXAMINE" : "SELECT", q);
         free(q);
-        im->quiet = 1;
+        im->quiet = Q_FETCH;
         im->exists = 0;
+        im->uidnext = 0;
         int rc = exec_once(im, 0, NULL, NULL, NULL, NULL, cmd, strlen(cmd));
         im->quiet = 0;
         free(cmd);
@@ -706,7 +719,8 @@ static int exec_ex(imap_t *im, int flags, resp_cb cb, void *ud, cont_cb ccb, voi
             if (tried_reconnect) return -1;
             continue; /* connection found dead before sending: reconnect */
         }
-        if (flags & EX_QUIET) im->quiet = 1;
+        if (flags & EX_QUIET_EXPUNGE) im->quiet = Q_EXPUNGE;
+        else if (flags & EX_QUIET) im->quiet = Q_FETCH;
         int rc = exec_once(im, flags, cb, ud, ccb, cud, cmd, len);
         im->quiet = 0;
         if (rc == RC_OK) return 0;
@@ -1640,6 +1654,8 @@ void imap_close(imap_t *im)
     sl_free(&im->caps);
     free(im->err);
     free(im->sel);
+    for (size_t i = 0; i < im->nmbs; i++) free(im->mbs[i].name);
+    free(im->mbs);
     free(im->rb.s);
     free(im);
 }
@@ -1874,23 +1890,58 @@ void imap_folders_free(imap_folder *f, size_t n)
  * SELECT
  * ==================================================================== */
 
+static struct mbstate *mb_find(imap_t *im, const char *name)
+{
+    for (size_t i = 0; i < im->nmbs; i++)
+        if (!strcmp(im->mbs[i].name, name)) return &im->mbs[i];
+    return NULL;
+}
+
+/* save the state of the mailbox being left */
+static void mb_remember(imap_t *im, const char *name)
+{
+    struct mbstate *b = mb_find(im, name);
+    if (!b) {
+        im->mbs = xrealloc(im->mbs, (im->nmbs + 1) * sizeof(*im->mbs));
+        b = &im->mbs[im->nmbs++];
+        b->name = xstrdup(name);
+    }
+    b->exists = im->exists;
+    b->uidnext = im->uidnext;
+    b->dirty = im->changed;
+}
+
 int imap_select(imap_t *im, const char *name, int readonly, unsigned *exists)
 {
     char *q = quote_mbox(name);
     char *cmd = xasprintf("%s %s", readonly ? "EXAMINE" : "SELECT", q);
     free(q);
+    if (im->sel) mb_remember(im, im->sel);
     free(im->sel);
     im->sel = NULL;
     im->exists = 0;
+    im->uidnext = 0;
     int r = exec_cmd(im, EX_RETRY | EX_QUIET, NULL, NULL, cmd);
     free(cmd);
     if (r == 0) {
         im->sel = str_is_ascii(name) ? xstrdup(name) : imap_utf7_encode(name);
         im->sel_ro = readonly;
-        im->changed = 0;
+        /* report a change if the mailbox differs from when it was last
+         * selected (or had unreported changes then); a mailbox never seen
+         * before is loaded from scratch by the caller anyway */
+        struct mbstate *b = mb_find(im, im->sel);
+        im->changed = b && (b->dirty || b->exists != im->exists ||
+                            (b->uidnext && im->uidnext && b->uidnext != im->uidnext));
         if (exists) *exists = (unsigned)im->exists;
     }
     return r;
+}
+
+int imap_take_changed(imap_t *im)
+{
+    int c = im->changed;
+    im->changed = 0;
+    return c;
 }
 
 const char *imap_selected(imap_t *im) { return im ? im->sel : NULL; }
@@ -2410,7 +2461,7 @@ int imap_move(imap_t *im, const char *uidset, const char *dest)
         char *q = quote_mbox(dest);
         char *cmd = xasprintf("UID MOVE %s %s", uidset, q);
         free(q);
-        int r = exec_cmd(im, EX_RETRY | EX_QUIET, NULL, NULL, cmd);
+        int r = exec_cmd(im, EX_RETRY | EX_QUIET_EXPUNGE, NULL, NULL, cmd);
         free(cmd);
         return r;
     }
@@ -2418,7 +2469,7 @@ int imap_move(imap_t *im, const char *uidset, const char *dest)
     if (imap_store_flags(im, uidset, MF_DELETED, 1) < 0) return -1;
     char *cmd = imap_has_cap(im, "UIDPLUS") ? xasprintf("UID EXPUNGE %s", uidset)
                                             : xstrdup("EXPUNGE");
-    int r = exec_cmd(im, EX_RETRY | EX_QUIET, NULL, NULL, cmd);
+    int r = exec_cmd(im, EX_RETRY | EX_QUIET_EXPUNGE, NULL, NULL, cmd);
     free(cmd);
     return r;
 }
@@ -2426,7 +2477,7 @@ int imap_move(imap_t *im, const char *uidset, const char *dest)
 int imap_expunge(imap_t *im)
 {
     if (need_sel(im)) return -1;
-    return exec_cmd(im, EX_RETRY | EX_QUIET, NULL, NULL, "EXPUNGE");
+    return exec_cmd(im, EX_RETRY | EX_QUIET_EXPUNGE, NULL, NULL, "EXPUNGE");
 }
 
 int imap_append(imap_t *im, const char *folder, const char *msg, size_t len, unsigned flags)

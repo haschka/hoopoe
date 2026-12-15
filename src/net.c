@@ -140,6 +140,15 @@ net_conn *net_connect(const char *host, int port, int timeout_s, char **err)
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+#if defined(TCP_KEEPIDLE) && defined(TCP_KEEPINTVL) && defined(TCP_KEEPCNT)
+    /* notice a silently dropped connection (NAT timeout, suspend, network
+     * change) within ~2 minutes rather than the system default of hours:
+     * an IMAP IDLE connection otherwise looks alive while nothing arrives */
+    int kidle = 60, kintvl = 15, kcnt = 4;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &kidle, sizeof(kidle));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &kintvl, sizeof(kintvl));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &kcnt, sizeof(kcnt));
+#endif
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
     net_conn *c = xcalloc(1, sizeof(*c));
