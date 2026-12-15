@@ -1356,6 +1356,40 @@ cal_event *cal_find_uid(calstore *cs, const char *uid)
     return NULL;
 }
 
+cal_event *cal_lookup_uid(calstore *cs, const char *uid, time_t start, time_t end)
+{
+    cal_event *found = cal_find_uid(cs, uid);
+    if (found || str_empty(uid) || !start) return found;
+    if (end < start) end = start;
+    time_t from = start - 2 * 86400, to = end + 2 * 86400;
+    for (size_t c = 0; c < cs->ncals && !found; c++) {
+        calendar_t *cal = &cs->cals[c];
+        if (cal->type != CAL_CALDAV) continue;
+        caldav_obj *o;
+        size_t n;
+        char *err = NULL;
+        if (caldav_fetch(cal, from, to, &o, &n, &err) < 0) {
+            logmsg("cal: lookup of %s in %s failed: %s", uid, cal->name ? cal->name : "?",
+                   err ? err : "?");
+            free(err);
+            continue;
+        }
+        for (size_t i = 0; i < n && !found; i++) {
+            cal_event *e = cal_event_parse(o[i].data);
+            if (!e) continue;
+            if (e->uid && strcmp(e->uid, uid) == 0) {
+                set_storage(e, (int)c, o[i].href, o[i].etag);
+                ev_append(cal, e);
+                found = e;
+            } else {
+                cal_event_free(e);
+            }
+        }
+        caldav_objs_free(o, n);
+    }
+    return found;
+}
+
 static cal_event *find_in_cal(calendar_t *cal, const char *uid)
 {
     for (size_t i = 0; i < cal->nev; i++)

@@ -91,6 +91,10 @@ size_t cal_instances(calstore *cs, time_t from, time_t to, cal_instance **out);
 int cal_put(calstore *cs, size_t idx, const char *ics, char **err);
 int cal_delete(calstore *cs, cal_event *ev, char **err);
 cal_event *cal_find_uid(calstore *cs, const char *uid);
+/* like cal_find_uid, but when the event is not among the loaded ones the
+ * CalDAV calendars are queried around [start, end] (an invitation may lie
+ * outside the loaded range); a match is added to its calendar's events */
+cal_event *cal_lookup_uid(calstore *cs, const char *uid, time_t start, time_t end);
 
 /* parse the first VEVENT of a VCALENDAR text; NULL on failure */
 cal_event *cal_event_parse(const char *ics);

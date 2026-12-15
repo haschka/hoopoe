@@ -942,7 +942,7 @@ void invite_respond(msgbody *b, int ps)
     }
     const char *me = my_attendee(e);
     cal_ensure_loaded(0);
-    cal_event *existing = cal_find_uid(&A->cal, e->uid);
+    cal_event *existing = cal_lookup_uid(&A->cal, e->uid, e->start, e->end);
     long ci = existing ? existing->cal : -1;
     if (ci < 0) {
         calendar_t *def = cal_default(&A->cal);
@@ -958,7 +958,12 @@ void invite_respond(msgbody *b, int ps)
     } else if (ci >= 0) {
         char *stored = itip_for_storage(b->cal_ics, me, ps);
         if (!stored || cal_put(&A->cal, (size_t)ci, stored, &err) < 0) {
-            ui_error("Saving to calendar failed: %s", err ? err : "?");
+            /* an Exchange gateway (DavMail) cannot create a meeting it does
+             * not organize; the server copy of the invitation was not found */
+            int gw = !existing && err && strstr(err, "HTTP 503");
+            ui_error("Saving to calendar failed: %s%s", err ? err : "?",
+                     gw ? " (the invitation is not in the server calendar; "
+                          "the server only accepts responses to existing meetings)" : "");
             free(err);
             free(stored);
             return;
@@ -989,7 +994,7 @@ void invite_apply(msgbody *b)
     cal_event *e = b->cal_ev;
     if (!e) return;
     cal_ensure_loaded(0);
-    cal_event *stored = cal_find_uid(&A->cal, e->uid);
+    cal_event *stored = cal_lookup_uid(&A->cal, e->uid, e->start, e->end);
     char *err = NULL;
     cal_changed();
     if (b->cal_method == ITIP_REPLY) {
