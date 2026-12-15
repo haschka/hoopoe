@@ -1374,9 +1374,13 @@ cal_event *cal_lookup_uid(calstore *cs, const char *uid, time_t start, time_t en
             free(err);
             continue;
         }
+        logmsg("cal: lookup of %s in %s: %zu objects between %ld and %ld", uid,
+               cal->name ? cal->name : "?", n, (long)from, (long)to);
         for (size_t i = 0; i < n && !found; i++) {
             cal_event *e = cal_event_parse(o[i].data);
             if (!e) continue;
+            logmsg("cal:   %s uid=%s summary=%s", o[i].href, e->uid ? e->uid : "-",
+                   e->summary ? e->summary : "-");
             if (e->uid && strcmp(e->uid, uid) == 0) {
                 set_storage(e, (int)c, o[i].href, o[i].etag);
                 ev_append(cal, e);
