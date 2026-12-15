@@ -2143,26 +2143,106 @@ void ui_wrap_text(const char *text, int w, strlist *out)
     }
 }
 
+/* wrap like ui_wrap_text, also recording where each line starts in text
+ * (lines are contiguous pieces of it, so a byte offset maps back) */
+static void pager_wrap(const char *text, int w, strlist *out, size_t **offs)
+{
+    size_t cap = 64, n = 0;
+    *offs = xmalloc(cap * sizeof(size_t));
+    const char *p = text;
+    for (;;) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        char *line = xstrndup(p, len);
+        for (char *t = line; *t; t++)
+            if (*t == '\t') *t = ' ';
+        const char *l = line;
+        do {
+            size_t fit = 0;
+            if (*l) {
+                int used;
+                fit = u8_fit(l, w, &used);
+                if (l[fit]) {
+                    size_t sp = fit;
+                    while (sp > 0 && l[sp] != ' ') sp--;
+                    if (sp > fit / 3) fit = sp + 1;
+                }
+                if (fit == 0) fit = (size_t)u8_next(l, 0);
+            }
+            if (n == cap) *offs = xrealloc(*offs, (cap *= 2) * sizeof(size_t));
+            (*offs)[n++] = (size_t)(p - text) + (size_t)(l - line);
+            sl_push_own(out, xstrndup(l, fit));
+            l += fit;
+        } while (*l);
+        free(line);
+        if (!e) break;
+        p = e + 1;
+    }
+}
+
+static int pager_word_byte(unsigned char c)
+{
+    return c >= 0x80 || isalnum(c) || c == '_' || c == '-' || c == '.' || c == '@' ||
+           c == '/' || c == ':' || c == '%' || c == '?' || c == '=' || c == '&' || c == '+' ||
+           c == '~' || c == '#';
+}
+
 void ui_pager(const char *title, const char *text)
 {
     long top = 0;
+    strlist lines;
+    sl_init(&lines);
+    size_t *offs = NULL;
+    /* links found in the text, and the mouse selection as byte offsets */
+    mime_link *links = NULL;
+    size_t nlinks = 0;
+    mime_text_links(text, &links, &nlinks);
+    size_t sel_a = 0, sel_b = 0;
+    int dragging = 0;
+    size_t tlen = strlen(text);
     for (;;) {
         draw_frame();
         int bw = HP_MIN(COLS - 4, 100), bh = LINES - 4;
         if (bw < 20 || bh < 5) { bw = COLS; bh = LINES; }
         int bx = (COLS - bw) / 2, by = (LINES - bh) / 2;
-        strlist lines;
+        int tw = bw - 4, tx = bx + 2, ty = by + 1;
+        sl_free(&lines);
         sl_init(&lines);
-        ui_wrap_text(text, bw - 4, &lines);
+        free(offs);
+        pager_wrap(text, tw, &lines, &offs);
         int inner = bh - 2;
         long maxtop = (long)lines.n - inner;
         if (maxtop < 0) maxtop = 0;
         if (top > maxtop) top = maxtop;
         if (top < 0) top = 0;
+        size_t s0 = HP_MIN(sel_a, sel_b), s1 = HP_MAX(sel_a, sel_b);
         for (int i = 0; i < bh; i++) fill(by + i, bx, bw, sty(C_NORMAL));
         box_u(by, bx, bh, bw, sty(C_BORDER), title);
-        for (int i = 0; i < inner && top + i < (long)lines.n; i++)
-            put_str(by + 1 + i, bx + 2, bw - 4, sty(C_NORMAL), lines.v[top + i]);
+        for (int i = 0; i < inner && top + i < (long)lines.n; i++) {
+            const char *l = lines.v[top + i];
+            size_t lo = offs[top + i], ll = strlen(l), le = lo + ll;
+            put_str(ty + i, tx, tw, sty(C_NORMAL), l);
+            for (size_t k = 0; k < nlinks; k++) {
+                size_t b0 = HP_MAX(links[k].start, lo), b1 = HP_MIN(links[k].end, le);
+                if (b1 <= b0) continue;
+                char *seg = xstrndup(l + (b0 - lo), b1 - b0);
+                int sx = tx + u8_nwidth(l, b0 - lo);
+                put_str(ty + i, sx, tw - (sx - tx), sty(C_URL), seg);
+                free(seg);
+            }
+            if (s1 > s0 && s0 <= le && s1 > lo) {
+                size_t b0 = HP_MAX(s0, lo), b1 = HP_MIN(s1, le);
+                int sx = tx + u8_nwidth(l, b0 - lo), used = 0;
+                if (b1 > b0) {
+                    char *seg = xstrndup(l + (b0 - lo), b1 - b0);
+                    used = put_str(ty + i, sx, tw - (sx - tx), sty(C_SELECTION), seg);
+                    free(seg);
+                }
+                /* a selected line break */
+                if (s1 > le && text[le] == '\n' && sx + used < tx + tw)
+                    fill(ty + i, sx + used, 1, sty(C_SELECTION));
+            }
+        }
         char pos[64];
         snprintf(pos, sizeof(pos), "%ld-%ld of %zu", lines.n ? top + 1 : 0,
                  HP_MIN(top + inner, (long)lines.n), lines.n);
@@ -2173,22 +2253,93 @@ void ui_pager(const char *title, const char *text)
         hx += put_hints(by + bh - 1, hx, bw / 2, keys);
         put_str(by + bh - 1, hx, 1, sty(C_BORDER), " ");
         draw_scroll_edge(by + 1, bx + bw - 1, inner, top, (long)lines.n);
-        sl_free(&lines);
         refresh();
         int k = ui_getkey(-1);
         if (k == KEY_MOUSE_EV) {
             const mouse_ev *me = ui_last_mouse();
-            if (me->type == MB_WHEEL_DOWN) top += 3;
-            else if (me->type == MB_WHEEL_UP) top -= 3;
-            else if (me->type == MB_PRESS && (me->y < by || me->y >= by + bh || me->x < bx ||
-                                              me->x >= bx + bw))
-                k = 'q';
+            int inside = me->y >= by && me->y < by + bh && me->x >= bx && me->x < bx + bw;
+            /* text offset under the pointer (clamped to the text area) */
+            long li = top + (me->y - ty);
+            if (me->y < ty && top > 0 && dragging) top--;
+            if (me->y >= ty + inner && top < maxtop && dragging) top++;
+            if (li < 0) li = 0;
+            if (li >= (long)lines.n) li = (long)lines.n - 1;
+            int col = me->x - tx;
+            size_t at = 0;
+            int past_end = 1;
+            if (li >= 0) {
+                const char *l = lines.v[li];
+                int used;
+                size_t bt = col > 0 ? u8_fit(l, col, &used) : 0;
+                past_end = !l[bt] || col < 0;
+                at = offs[li] + bt;
+                if (me->y < ty) at = offs[li];
+                else if (me->y >= ty + inner) at = offs[li] + strlen(l);
+            }
+            switch (me->type) {
+            case MB_WHEEL_DOWN: top += 3; break;
+            case MB_WHEEL_UP: top -= 3; break;
+            case MB_PRESS:
+                if (!inside) { k = 'q'; break; }
+                sel_a = sel_b = at;
+                dragging = 1;
+                break;
+            case MB_DRAG:
+                if (dragging) sel_b = at;
+                break;
+            case MB_RELEASE:
+                if (!dragging) break;
+                dragging = 0;
+                if (sel_a != sel_b) {
+                    size_t a = HP_MIN(sel_a, sel_b), b = HP_MAX(sel_a, sel_b);
+                    char *t = xstrndup(text + a, b - a);
+                    ui_copy(t, 0);
+                    free(t);
+                } else if (!past_end) {
+                    /* a plain click on a link follows it */
+                    for (size_t j = 0; j < nlinks; j++)
+                        if (sel_a >= links[j].start && sel_a < links[j].end) {
+                            ui_follow_url(links[j].url);
+                            break;
+                        }
+                }
+                break;
+            case MB_CLICK2: /* a word (or a whole link) */
+            case MB_CLICK3: /* a line */
+                if (!inside || li < 0) break;
+                dragging = 0;
+                sel_a = sel_b = at;
+                if (me->type == MB_CLICK3) {
+                    while (sel_a > 0 && text[sel_a - 1] != '\n') sel_a--;
+                    while (sel_b < tlen && text[sel_b] != '\n') sel_b++;
+                } else {
+                    for (size_t j = 0; j < nlinks; j++)
+                        if (at >= links[j].start && at < links[j].end) {
+                            sel_a = links[j].start;
+                            sel_b = links[j].end;
+                        }
+                    if (sel_a == sel_b) {
+                        while (sel_a > 0 && pager_word_byte((unsigned char)text[sel_a - 1])) sel_a--;
+                        while (sel_b < tlen && pager_word_byte((unsigned char)text[sel_b])) sel_b++;
+                    }
+                }
+                if (sel_a != sel_b) {
+                    char *t = xstrndup(text + sel_a, sel_b - sel_a);
+                    ui_copy(t, 0);
+                    free(t);
+                }
+                break;
+            default: break;
+            }
             if (k == KEY_MOUSE_EV) continue;
         }
         switch (k) {
         case 'q': case CTRL('g'): case 27: case '\r':
             A->dirty = 1;
             force_images = 1;
+            sl_free(&lines);
+            free(offs);
+            mime_links_free(links, nlinks);
             return;
         case 'n': case CTRL('n'): case KFUNC | KEY_DOWN: case 'j': top++; break;
         case 'p': case CTRL('p'): case KFUNC | KEY_UP: case 'k': top--; break;

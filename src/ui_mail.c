@@ -2347,14 +2347,10 @@ static char *pct_decode(const char *s, size_t n)
     return sb_steal(&b);
 }
 
-/* open a link of the current message: mail links start a message,
- * everything else goes to open_command */
-static void open_link(int k)
+/* follow a link: mail links start a message, everything else goes to
+ * open_command */
+void ui_follow_url(const char *url)
 {
-    msgbody *b = A->body;
-    if (!b || k < 0 || (size_t)k >= b->nlinks) return;
-    const char *url = b->links[k].url;
-    link_cur = k;
     if (str_istarts(url, "mailto:")) {
         const char *a = url + 7;
         const char *q = strchr(a, '?');
@@ -2373,6 +2369,14 @@ static void open_link(int k)
         return;
     }
     open_url(url);
+}
+
+static void open_link(int k)
+{
+    msgbody *b = A->body;
+    if (!b || k < 0 || (size_t)k >= b->nlinks) return;
+    link_cur = k;
+    ui_follow_url(b->links[k].url);
 }
 
 /* link under a body position, or -1 */

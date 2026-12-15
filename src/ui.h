@@ -88,6 +88,8 @@ int cal_mouse(const mouse_ev *ev, const hit_t *h);
 void ui_copy(const char *text, int clipboard);
 /* the current PRIMARY selection, or NULL (malloc'd) */
 char *ui_paste_primary(void);
+/* follow a link: mailto: starts a message, others go to open_command */
+void ui_follow_url(const char *url);
 
 /* ---- keys ------------------------------------------------------------ */
 #define KMETA 0x1000000
