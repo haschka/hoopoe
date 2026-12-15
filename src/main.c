@@ -147,6 +147,23 @@ int app_load_folders(void)
                 f[i].total = A->folders[j].total;
             }
     }
+    /* the list is sorted, so indices of known folders can shift: translate
+     * every stored folder index by name */
+    int *remap = A->nfolders ? xmalloc(A->nfolders * sizeof(int)) : NULL;
+    for (size_t j = 0; j < A->nfolders; j++) {
+        remap[j] = -1;
+        for (size_t i = 0; i < n; i++)
+            if (!strcmp(f[i].name, A->folders[j].name)) { remap[j] = (int)i; break; }
+    }
+#define REMAP(v) ((v) >= 0 && (size_t)(v) < A->nfolders ? remap[(v)] : -1)
+    if (A->msg_folder)
+        for (size_t i = 0; i < A->nmsgs; i++) A->msg_folder[i] = REMAP(A->msg_folder[i]);
+    for (size_t i = 0; i < A->ncache; i++) A->cache[i]->folder = REMAP(A->cache[i]->folder);
+    A->search_return = REMAP(A->search_return);
+    A->side_sel = REMAP(A->side_sel);
+    if (A->side_sel < 0) A->side_sel = 0;
+#undef REMAP
+    free(remap);
     imap_folders_free(A->folders, A->nfolders);
     A->folders = f;
     A->nfolders = n;

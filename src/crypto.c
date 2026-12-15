@@ -5,6 +5,7 @@
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 
 static char *(*pass_cb)(const char *hint, int bad);
@@ -33,6 +34,10 @@ static void status_add(crypto_result *r, const char *fmt, ...)
     va_start(ap, fmt);
     char *line = xvasprintf(fmt, ap);
     va_end(ap);
+    /* one status per line, styled by its first character: a key's user ID
+     * with a newline in it must not be able to add a forged "+ Good" line */
+    for (char *p = line; *p; p++)
+        if ((unsigned char)*p < 32 || *p == 127) *p = ' ';
     char *n = r->status ? xasprintf("%s\n%s", r->status, line) : xstrdup(line);
     free(r->status);
     free(line);
@@ -54,10 +59,11 @@ mime_msg *crypto_process(mime_msg *m, crypto_result *res)
     return NULL;
 }
 
-char *crypto_inline(const char *text, crypto_result *res)
+char *crypto_inline(const char *text, crypto_result *res, int decrypt_mixed)
 {
     (void)text;
     (void)res;
+    (void)decrypt_mixed;
     return NULL;
 }
 
@@ -185,7 +191,11 @@ static void summarize_verify(gpgme_ctx_t ctx, int proto, crypto_result *res)
         size_t fl = strlen(fpr);
         const char *shortid = fl > 16 ? fpr + fl - 16 : fpr;
         gpg_err_code_t code = gpg_err_code(s->status);
-        if (code == GPG_ERR_BAD_SIGNATURE) {
+        if (code == GPG_ERR_CERT_REVOKED || (s->summary & GPGME_SIGSUM_KEY_REVOKED)) {
+            res->flags |= CR_SIG_BAD;
+            status_add(res, "! %s signature by a REVOKED key%s%s", crypto_proto_name(proto),
+                       who ? " claiming to be " : "", who ? who : "");
+        } else if (code == GPG_ERR_BAD_SIGNATURE) {
             res->flags |= CR_SIG_BAD;
             status_add(res, "! BAD %s signature%s%s — the message was altered", crypto_proto_name(proto),
                        who ? " claiming to be from " : "", who ? who : "");
@@ -198,12 +208,10 @@ static void summarize_verify(gpgme_ctx_t ctx, int proto, crypto_result *res)
             status_add(res, "+ Good %s signature from %s", crypto_proto_name(proto),
                        who ? who : shortid);
         } else if (code == GPG_ERR_NO_ERROR || code == GPG_ERR_KEY_EXPIRED ||
-                   code == GPG_ERR_SIG_EXPIRED || code == GPG_ERR_CERT_REVOKED) {
+                   code == GPG_ERR_SIG_EXPIRED) {
             res->flags |= CR_SIG_GOOD | CR_SIG_UNKNOWN;
             const char *why = code == GPG_ERR_KEY_EXPIRED ? "key expired"
                               : code == GPG_ERR_SIG_EXPIRED ? "signature expired"
-                              : code == GPG_ERR_CERT_REVOKED || (s->summary & GPGME_SIGSUM_KEY_REVOKED)
-                                  ? "KEY REVOKED"
                               : (s->summary & GPGME_SIGSUM_CRL_MISSING) ? "no CRL available"
                               : "key not certified as trusted";
             status_add(res, "~ Correct %s signature from %s (%s)", crypto_proto_name(proto),
@@ -407,7 +415,14 @@ static const char *find_line(const char *s, const char *marker)
     return NULL;
 }
 
-char *crypto_inline(const char *text, crypto_result *res)
+static int blank_text(const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (!isspace((unsigned char)s[i])) return 0;
+    return 1;
+}
+
+char *crypto_inline(const char *text, crypto_result *res, int decrypt_mixed)
 {
     if (!text) return NULL;
     const char *enc = find_line(text, "-----BEGIN PGP MESSAGE-----");
@@ -419,6 +434,13 @@ char *crypto_inline(const char *text, crypto_result *res)
     const char *end = strstr(start, endm);
     if (!end) return NULL;
     end += strlen(endm);
+    int mixed = !blank_text(text, (size_t)(start - text)) || !blank_text(end, strlen(end));
+    if (is_enc && mixed && !decrypt_mixed) {
+        if (!res->proto) res->proto = CRYPTO_OPENPGP;
+        status_add(res, "? Contains an encrypted PGP block among other text — not decrypted "
+                        "(M-x decrypt-inline to decrypt it)");
+        return NULL;
+    }
     gpgme_ctx_t ctx = new_ctx(CRYPTO_OPENPGP, 0);
     if (!ctx) {
         status_add(res, "! Inline PGP — GnuPG is not available");
@@ -451,7 +473,19 @@ char *crypto_inline(const char *text, crypto_result *res)
         strbuf b;
         sb_init(&b);
         sb_addn(&b, text, (size_t)(start - text));
+        if (mixed) {
+            /* only the marked part is covered by the signature/encryption */
+            status_add(res, "~ Only the text between the [-- markers --] is %s; "
+                            "the text around it is not", is_enc ? "encrypted" : "signed");
+            if (b.len && b.s[b.len - 1] != '\n') sb_addc(&b, '\n');
+            sb_printf(&b, "[-- Begin %s text --]\n", is_enc ? "decrypted" : "signed");
+        }
         sb_add(&b, clean);
+        if (mixed) {
+            if (b.len && b.s[b.len - 1] != '\n') sb_addc(&b, '\n');
+            sb_printf(&b, "[-- End %s text --]", is_enc ? "decrypted" : "signed");
+            if (*end && *end != '\n') sb_addc(&b, '\n');
+        }
         sb_add(&b, end);
         free(clean);
         result = sb_steal(&b);

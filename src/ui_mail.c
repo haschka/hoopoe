@@ -62,8 +62,8 @@ static int select_for(size_t mi)
 {
     int f = A->msg_folder ? A->msg_folder[mi] : A->cur_folder;
     if (f < 0 || (size_t)f >= A->nfolders || !A->imap) return -1;
-    const char *sel = imap_selected(A->imap);
-    if (sel && !strcmp(sel, A->folders[f].name)) return 0;
+    /* a search leaves folders open read-only (EXAMINE): re-SELECT those */
+    if (imap_selected_rw(A->imap, A->folders[f].name)) return 0;
     unsigned ex;
     if (imap_select(A->imap, A->folders[f].name, 0, &ex) < 0) {
         ui_error("Cannot select %s: %s", A->folders[f].display, imap_error(A->imap));
@@ -97,18 +97,50 @@ static int msg_matches_filter(const imap_msg *m, const char *f)
            str_istr(m->cc, f);
 }
 
-/* rebuild A->order from msgs, keeping the selected message if possible */
+static int list_free;       /* list scrolled by the wheel, selection may be off view */
+static long list_sel_seen = -1;
+
+/* the selected message and the first one shown, by identity, so a rebuild
+ * of the order can find them again. A->order indexes into A->msgs, so this
+ * has to be taken before A->msgs is changed (see mail_check_new). */
+static struct {
+    int valid;
+    unsigned sel_uid, top_uid;
+    int sel_folder, top_folder;
+} anchor;
+
+static void order_remember(void)
+{
+    memset(&anchor, 0, sizeof(anchor));
+    anchor.valid = 1;
+    if (A->sel >= 0 && (size_t)A->sel < A->norder && A->order[A->sel] < A->nmsgs) {
+        anchor.sel_uid = A->msgs[A->order[A->sel]].uid;
+        anchor.sel_folder = msg_folder_of(A->order[A->sel]);
+    }
+    if (A->top >= 0 && (size_t)A->top < A->norder && A->order[A->top] < A->nmsgs) {
+        anchor.top_uid = A->msgs[A->order[A->top]].uid;
+        anchor.top_folder = msg_folder_of(A->order[A->top]);
+    }
+}
+
+static long order_find(unsigned uid, int folder)
+{
+    if (!uid) return -1;
+    for (size_t i = 0; i < A->norder; i++) {
+        size_t mi = A->order[i];
+        if (A->msgs[mi].uid == uid && msg_folder_of(mi) == folder) return (long)i;
+    }
+    return -1;
+}
+
+/* rebuild A->order from msgs, keeping the selected message (and, while the
+ * list is scrolled freely, the view) where they were if possible */
 static void rebuild_order(void)
 {
-    unsigned keep_uid = 0;
-    int keep_folder = -1;
-    if (A->sel >= 0 && (size_t)A->sel < A->norder) {
-        size_t mi = A->order[A->sel];
-        if (mi < A->nmsgs) {
-            keep_uid = A->msgs[mi].uid;
-            keep_folder = msg_folder_of(mi);
-        }
-    }
+    if (!anchor.valid) order_remember();
+    anchor.valid = 0;
+    unsigned keep_uid = anchor.sel_uid;
+    int keep_folder = anchor.sel_folder;
     free(A->order);
     A->order = xmalloc((A->nmsgs + 1) * sizeof(size_t));
     A->norder = 0;
@@ -119,18 +151,18 @@ static void rebuild_order(void)
     }
     sort_desc = A->s.sort_newest_first;
     qsort(A->order, A->norder, sizeof(size_t), cmp_date);
-    A->sel = 0;
-    if (keep_uid) {
-        for (size_t i = 0; i < A->norder; i++) {
-            size_t mi = A->order[i];
-            if (A->msgs[mi].uid == keep_uid && msg_folder_of(mi) == keep_folder) {
-                A->sel = (long)i;
-                break;
-            }
-        }
-    }
+    long old_sel = A->sel;
+    long found = order_find(keep_uid, keep_folder);
+    A->sel = found >= 0 ? found : 0;
     if (A->sel >= (long)A->norder) A->sel = (long)A->norder - 1;
     if (A->sel < 0) A->sel = 0;
+    if (list_free) {
+        long t = order_find(anchor.top_uid, anchor.top_folder);
+        if (t >= 0) A->top = t;
+        /* the same message is still selected, only at another index (mail
+         * arrived above it): no reason to jump to it */
+        if (found >= 0 && list_sel_seen == old_sel) list_sel_seen = A->sel;
+    }
 }
 
 imap_msg *mail_current(void)
@@ -204,6 +236,8 @@ void mail_body_free(msgbody *b)
     mime_free(b->inner);
     mime_free(b->mm);
     crypto_result_free(&b->crypto);
+    free(b->inline_text);
+    free(b->crypto_base);
     free(b->text);
     mime_links_free(b->links, b->nlinks);
     free(b->styles);
@@ -304,6 +338,7 @@ static int fetch_folder_headers(int idx, imap_msg **out, size_t *n)
 static void update_folder_counts(int idx)
 {
     if (idx < 0 || (size_t)idx >= A->nfolders || A->cur_folder != idx) return;
+    if (A->search_str) return; /* the list holds search results, not the folder */
     int unseen = 0;
     for (size_t i = 0; i < A->nmsgs; i++)
         if (!(A->msgs[i].flags & MF_SEEN)) unseen++;
@@ -345,8 +380,16 @@ int mail_open_folder(int idx)
     return 0;
 }
 
+static void do_search(const char *query);
+
 void mail_reload(int keep_sel)
 {
+    if (A->search_str) { /* refresh the results, not the whole folder */
+        char *q = xstrdup(A->search_str);
+        do_search(q);
+        free(q);
+        return;
+    }
     if (A->cur_folder < 0) return;
     unsigned keep = keep_sel && mail_current() ? mail_current()->uid : 0;
     int f = A->cur_folder;
@@ -386,7 +429,11 @@ void mail_check_new(int quiet)
         app_initial_load(NULL);
         return;
     }
-    if (A->cur_folder < 0) { /* search results: just keep alive */
+    if (A->search_str && !quiet) { /* explicit refresh: run the search again */
+        mail_reload(1);
+        return;
+    }
+    if (A->cur_folder < 0 || A->search_str) { /* search results: just keep alive */
         int ch;
         imap_noop(A->imap, &ch);
         return;
@@ -402,13 +449,19 @@ void mail_check_new(int quiet)
         if (!quiet) ui_error("Connection problem: %s", imap_error(A->imap));
         return;
     }
-    if (!changed && quiet) {
-        /* refresh unread counts of other folders occasionally */
+    if (!changed && quiet) return;
+    if (changed == 2) {
+        /* UIDVALIDITY changed: every UID we hold may now name another
+         * message, so nothing known can be kept */
+        logmsg("folder %s was reset by the server, reloading", A->folders[A->cur_folder].name);
+        cache_clear();
+        mail_reload(0);
         return;
     }
     unsigned maxuid = 0;
     for (size_t i = 0; i < A->nmsgs; i++)
         if (A->msgs[i].uid > maxuid) maxuid = A->msgs[i].uid;
+    order_remember(); /* A->order is invalid once A->msgs changes below */
     /* drop expunged messages */
     unsigned *uids = NULL;
     size_t nu = 0;
@@ -460,7 +513,12 @@ void mail_check_new(int quiet)
     } else if (!quiet) {
         ui_message("No new mail");
     }
-    if (!A->body) selection_changed();
+    /* the selected message may have gone: the pane must not keep showing
+     * it while the highlight is on another one */
+    imap_msg *cm = mail_current();
+    if (!A->body || !cm || A->body->uid != cm->uid ||
+        A->body->folder != msg_folder_of(A->order[A->sel]))
+        selection_changed();
 }
 
 /* IDLE and NOOP only watch the open folder: while another folder (or a
@@ -593,14 +651,35 @@ static void body_render(msgbody *b, int w)
     b->from_html = ri.is_html;
     b->render_w = w;
     mime_part *bp = mime_body_part(content, b->html);
-    if (bp && bp->type && !strcmp(bp->type, "text/plain")) {
+    if (bp && bp->type && !strcmp(bp->type, "text/plain") && !b->inline_done) {
+        /* once per message: a re-render (resize) must not decrypt again
+         * (passphrase prompt) or repeat the status lines */
+        b->inline_done = 1;
         char *raw = mime_part_text(bp);
-        char *dec = raw && strstr(raw, "-----BEGIN PGP") ? crypto_inline(raw, &b->crypto) : NULL;
-        if (dec) {
+        if (raw && strstr(raw, "-----BEGIN PGP")) {
+            b->inline_block = 1;
+            free(b->crypto_base);
+            b->crypto_base = b->crypto.status ? xstrdup(b->crypto.status) : NULL;
+            b->crypto_base_flags = b->crypto.flags;
+            b->inline_text = crypto_inline(raw, &b->crypto, b->inline_force);
+        }
+        free(raw);
+    }
+    if (bp && bp->type && !strcmp(bp->type, "text/plain") && b->inline_text) {
+        {
+            const char *dec = b->inline_text;
             char *san = utf8_sanitize(dec, strlen(dec));
             free(b->text);
             b->text = mime_expand_tabs(san);
             free(san);
+            /* keep the further inline parts (list footer, ...) */
+            char *extra = mime_render_extras(content, bp, b->html);
+            if (extra) {
+                char *t = xasprintf("%s\n\n%s", b->text, extra);
+                free(b->text);
+                b->text = t;
+                free(extra);
+            }
             mime_links_free(b->links, b->nlinks);
             b->links = NULL;
             b->nlinks = 0;
@@ -612,8 +691,6 @@ static void body_render(msgbody *b, int w)
             b->nimgs = 0;
             mime_text_links(b->text, &b->links, &b->nlinks);
         }
-        free(dec);
-        free(raw);
     }
 }
 
@@ -1744,8 +1821,6 @@ static const char *pretty_folder(const imap_folder *f)
     return name;
 }
 
-static int list_free;       /* list scrolled by the wheel, selection may be off view */
-static long list_sel_seen = -1;
 static int side_free;
 static long side_top, side_anchor_seen = -1;
 
@@ -2608,6 +2683,10 @@ static void search_folder(int f, const search_query *q, int gmail, result_set *r
 static void do_search(const char *query)
 {
     if (!A->imap && app_connect() < 0) return;
+    if (!A->nfolders) {
+        ui_error("Search: no folders loaded (try update-folders)");
+        return;
+    }
     search_query q;
     if (search_parse(query, &q) < 0) {
         ui_error("Search: %s", q.error ? q.error : "syntax error");
@@ -2784,6 +2863,7 @@ static void remove_current_from_list(void)
     A->order = NULL;
     A->norder = 0;
     A->sel = -1;
+    anchor.valid = 0;
     rebuild_order();
     A->sel = HP_MIN(keep, (long)A->norder - 1);
     if (A->sel < 0) A->sel = 0;
@@ -2891,7 +2971,11 @@ static void cmd_move(void)
     int d = folder_find(f);
     if (d < 0) {
         if (ui_yes_no("Folder does not exist. Create it?")) {
-            if (imap_create(A->imap, f) == 0) {
+            /* the server wants modified UTF-7, in which a plain '&' is "&-" */
+        char *wire = imap_utf7_encode(f);
+        int cr = imap_create(A->imap, wire);
+        free(wire);
+        if (cr == 0) {
                 app_load_folders();
                 d = folder_find(f);
             } else {
@@ -3098,6 +3182,33 @@ static void cmd_toggle_html(void)
     selection_changed();
     mail_current_body();
     ui_message("Showing %s part", A->show_html ? "HTML" : "plain text");
+}
+
+/* decrypt an inline PGP block that sits among other text: not done
+ * automatically (see crypto_inline) */
+static void cmd_decrypt_inline(void)
+{
+    msgbody *b = mail_current_body();
+    if (!b) return;
+    if (!b->inline_block) {
+        ui_message("This message has no inline PGP block");
+        return;
+    }
+    if (b->inline_text) {
+        ui_message("The inline PGP block has already been processed");
+        return;
+    }
+    if (!ui_yes_no("Decrypt the PGP block embedded in this message? (a reply would quote it)"))
+        return;
+    /* back to the status before the inline attempt, then process again */
+    free(b->crypto.status);
+    b->crypto.status = b->crypto_base ? xstrdup(b->crypto_base) : NULL;
+    b->crypto.flags = b->crypto_base_flags;
+    b->inline_force = 1;
+    b->inline_done = 0;
+    body_render(b, b->render_w > 0 ? b->render_w : HP_MAX(40, COLS - 4));
+    lines_free();
+    ui_force_full_redraw();
 }
 
 static void cmd_view_raw(void)
@@ -3828,6 +3939,7 @@ const command_t mail_commands[] = {
     {"toggle-headers", cmd_toggle_headers, VM_MAIL, "Show all headers"},
     {"toggle-html", cmd_toggle_html, VM_MAIL, "Switch between plain text and HTML"},
     {"view-raw", cmd_view_raw, VM_MAIL, "Show the message source"},
+    {"decrypt-inline", cmd_decrypt_inline, VM_MAIL, "Decrypt a PGP block embedded among other text"},
     {"pipe-message", cmd_pipe, VM_MAIL, "Pipe the message to a shell command"},
     {"open-link", cmd_open_link, VM_MAIL, "Choose a link of the message to open or copy"},
     {"forward-link", cmd_forward_link, VM_MAIL,

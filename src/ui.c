@@ -688,7 +688,13 @@ static int mouse_raw(wint_t c)
             else if (d == ';' && k < 2) k++;
             else if (d == 'M' || d == 'm') {
                 int b = v[0], mods = (b & 4 ? 1 : 0) | (b & 16 ? 2 : 0) | (b & 8 ? 4 : 0);
-                if (b & 64) return d == 'M' ? mouse_event(v[2] - 1, v[1] - 1, b & 1 ? 1 : -1, 0, 0, 0, 0, mods) : 0;
+                if (b & 128) return 0; /* buttons 8-11 (back/forward) */
+                if (b & 64) {
+                    /* 64/65: wheel up/down; 66/67: horizontal wheel (touchpads
+                     * send these for any sideways movement) - not vertical */
+                    if (d != 'M' || (b & 2)) return 0;
+                    return mouse_event(v[2] - 1, v[1] - 1, b & 1 ? 1 : -1, 0, 0, 0, 0, mods);
+                }
                 int btn = (b & 3) + 1;
                 if (b & 32) return mouse_event(v[2] - 1, v[1] - 1, 0, btn, 0, 0, 1, mods);
                 return mouse_event(v[2] - 1, v[1] - 1, 0, btn, d == 'M', d == 'm', 0, mods);
@@ -704,7 +710,8 @@ static int mouse_raw(wint_t c)
         }
         int b = (int)r[0] - 32, x = (int)r[1] - 33, y = (int)r[2] - 33;
         int mods = (b & 4 ? 1 : 0) | (b & 16 ? 2 : 0) | (b & 8 ? 4 : 0);
-        if (b & 64) return mouse_event(y, x, b & 1 ? 1 : -1, 0, 0, 0, 0, mods);
+        if (b & 128) return 0;
+        if (b & 64) return (b & 2) ? 0 : mouse_event(y, x, b & 1 ? 1 : -1, 0, 0, 0, 0, mods);
         if (b & 32) return mouse_event(y, x, 0, 1, 0, 0, 1, mods);
         if ((b & 3) == 3) return mouse_event(y, x, 0, 1, 0, 1, 0, mods);
         return mouse_event(y, x, 0, (b & 3) + 1, 1, 0, 0, mods);
@@ -1283,6 +1290,9 @@ void ui_dispatch_key(int key)
         echo_buf[0] = 0;
         if (k == CTRL('g')) {
             ui_message("Quit");
+            pending_universal = 0;
+            ui_prefix_arg = 1;
+            ui_prefix_given = 0;
             return;
         }
         seq[n++] = k;

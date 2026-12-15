@@ -357,6 +357,74 @@ static int fill(net_conn *c)
     }
 }
 
+/* read what has arrived without waiting, appending to the buffer;
+ * 1 if something was read, 0 if nothing is there yet, -1 on error/EOF */
+static int fill_nowait(net_conn *c)
+{
+    if (c->rpos > 0) { /* make room at the end */
+        memmove(c->buf, c->buf + c->rpos, c->rlen - c->rpos);
+        c->rlen -= c->rpos;
+        c->rpos = 0;
+    }
+    size_t room = sizeof(c->buf) - c->rlen;
+    if (!room) return 0;
+    if (c->ssl) {
+        int fl = fcntl(c->fd, F_GETFL);
+        if (fl < 0) return -1;
+        fcntl(c->fd, F_SETFL, fl | O_NONBLOCK);
+        errno = 0;
+        int r = SSL_read(c->ssl, c->buf + c->rlen, (int)room);
+        int se = r > 0 ? SSL_ERROR_NONE : SSL_get_error(c->ssl, r);
+        int e = errno;
+        fcntl(c->fd, F_SETFL, fl);
+        if (r > 0) {
+            c->rlen += (size_t)r;
+            return 1;
+        }
+        /* no complete application data yet (or only a TLS record such as
+         * a session ticket): not an error */
+        if (se == SSL_ERROR_WANT_READ || se == SSL_ERROR_WANT_WRITE) {
+            ERR_clear_error();
+            return 0;
+        }
+        if (se == SSL_ERROR_SYSCALL && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
+            ERR_clear_error();
+            return 0;
+        }
+        ERR_clear_error();
+        return -1;
+    }
+    ssize_t r = recv(c->fd, c->buf + c->rlen, room, MSG_DONTWAIT);
+    if (r > 0) {
+        c->rlen += (size_t)r;
+        return 1;
+    }
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+    return -1;
+}
+
+int net_line_ready(net_conn *c)
+{
+    if (!c || c->fd < 0) return -1;
+    for (;;) {
+        if (c->rpos < c->rlen && memchr(c->buf + c->rpos, '\n', c->rlen - c->rpos)) return 1;
+        /* a line longer than the buffer: data is flowing, a blocking read
+         * will not stall */
+        if (c->rpos == 0 && c->rlen == sizeof(c->buf)) return 1;
+        int readable = c->ssl && SSL_pending(c->ssl) > 0;
+        if (!readable) {
+            struct pollfd pfd = {.fd = c->fd, .events = POLLIN};
+            int pr = poll(&pfd, 1, 0);
+            if (pr < 0) return errno == EINTR ? 0 : -1;
+            if (pr == 0) return 0;
+            if (pfd.revents & (POLLERR | POLLNVAL)) return -1;
+        }
+        int r = fill_nowait(c);
+        if (r < 0) return -1;
+        if (r == 0) return 0;
+    }
+}
+
 char *net_readline(net_conn *c, size_t *len)
 {
     if (!c) return NULL;

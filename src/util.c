@@ -528,24 +528,62 @@ static char *iconv_convert(iconv_t cd, const char *in, size_t len)
     return sb_steal(&b);
 }
 
+/* does s contain at least one well-formed multi-byte UTF-8 sequence? */
+static int has_utf8_multibyte(const char *s, size_t len)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    for (size_t i = 0; i < len; i++) {
+        int n = p[i] >= 0xf0 && p[i] < 0xf5 ? 3 : p[i] >= 0xe0 ? (p[i] < 0xf0 ? 2 : 0)
+              : p[i] >= 0xc2 ? 1 : 0;
+        if (!n || i + (size_t)n >= len) continue;
+        int ok = 1;
+        for (int k = 1; k <= n; k++)
+            if ((p[i + k] & 0xc0) != 0x80) ok = 0;
+        if (ok) return 1;
+    }
+    return 0;
+}
+
 char *charset_to_utf8(const char *in, size_t len, const char *charset)
 {
     if (!in) return xstrdup("");
+    /* labels that say nothing about the bytes */
+    if (charset && (str_ieq(charset, "unknown-8bit") || str_ieq(charset, "x-unknown") ||
+                    str_ieq(charset, "unknown") || str_ieq(charset, "x-user-defined") ||
+                    str_ieq(charset, "default")))
+        charset = NULL;
     if (str_empty(charset) || str_ieq(charset, "utf-8") || str_ieq(charset, "utf8") ||
         str_ieq(charset, "us-ascii") || str_ieq(charset, "ascii")) {
         if (utf8_valid(in, len)) return xstrndup(in, len);
-        if (str_empty(charset) || str_ieq(charset, "us-ascii") || str_ieq(charset, "ascii"))
-            charset = "WINDOWS-1252"; /* common mislabel */
+        /* invalid as UTF-8: unlabelled or "ascii" 8-bit text is nearly
+         * always windows-1252, and so is "utf-8" text without a single
+         * real UTF-8 sequence (a mislabelled Latin-1 mail); otherwise it
+         * is damaged UTF-8 */
+        if (str_empty(charset) || str_ieq(charset, "us-ascii") || str_ieq(charset, "ascii") ||
+            !has_utf8_multibyte(in, len))
+            charset = "WINDOWS-1252";
         else
             return utf8_repair(in, len);
     }
     /* ISO-8859-1 is almost always really windows-1252 */
     const char *cs = charset;
-    if (str_ieq(cs, "iso-8859-1") || str_ieq(cs, "latin1")) cs = "WINDOWS-1252";
+    if (str_ieq(cs, "iso-8859-1") || str_ieq(cs, "latin1") || str_ieq(cs, "iso8859-1"))
+        cs = "WINDOWS-1252";
     if (str_ieq(cs, "ks_c_5601-1987")) cs = "CP949";
     if (str_ieq(cs, "gb2312")) cs = "GB18030";
+    if (str_ieq(cs, "iso-8859-8-i") || str_ieq(cs, "iso-8859-8-e")) cs = "ISO-8859-8";
+    if (str_ieq(cs, "iso-8859-6-i") || str_ieq(cs, "iso-8859-6-e")) cs = "ISO-8859-6";
+    if (str_ieq(cs, "x-mac-roman") || str_ieq(cs, "mac") || str_ieq(cs, "macintosh")) cs = "MACINTOSH";
+    if (str_ieq(cs, "x-sjis") || str_ieq(cs, "shift-jis")) cs = "SHIFT_JIS";
+    if (str_ieq(cs, "x-euc-jp")) cs = "EUC-JP";
     iconv_t cd = iconv_open("UTF-8", cs);
-    if (cd == (iconv_t)-1) return utf8_repair(in, len);
+    if (cd == (iconv_t)-1) {
+        /* a charset iconv does not know: keep UTF-8 as such, read
+         * anything else as windows-1252 rather than lose every letter */
+        if (utf8_valid(in, len)) return xstrndup(in, len);
+        cd = iconv_open("UTF-8", "WINDOWS-1252");
+        if (cd == (iconv_t)-1) return utf8_repair(in, len);
+    }
     char *r = iconv_convert(cd, in, len);
     iconv_close(cd);
     return r;
@@ -571,9 +609,10 @@ char *utf8_sanitize(const char *s, size_t len)
 char *rfc2047_decode(const char *in)
 {
     if (!in) return xstrdup("");
-    strbuf out, pend;
+    strbuf out, pend, rawrun;
     sb_init(&out);
     sb_init(&pend);
+    sb_init(&rawrun); /* text outside encoded words: raw 8-bit, own charset guess */
     char pend_cs[64] = "";
     const char *p = in;
     const char *last_word_end = NULL;
@@ -596,6 +635,12 @@ char *rfc2047_decode(const char *in)
                     if (star) *star = 0;
                     /* whitespace between adjacent encoded words is dropped,
                      * which out already handles by not having appended it */
+                    if (rawrun.len) {
+                        char *u = charset_to_utf8(rawrun.s, rawrun.len, NULL);
+                        sb_add(&out, u);
+                        free(u);
+                        sb_clear(&rawrun);
+                    }
                     if (pend.len && !str_ieq(pend_cs, csname)) {
                         char *u = charset_to_utf8(pend.s, pend.len, pend_cs);
                         sb_add(&out, u);
@@ -633,14 +678,20 @@ char *rfc2047_decode(const char *in)
             sb_clear(&pend);
         }
         last_word_end = NULL;
-        sb_addc(&out, *p++);
+        sb_addc(&rawrun, *p++);
     }
     if (pend.len) {
         char *u = charset_to_utf8(pend.s, pend.len, pend_cs);
         sb_add(&out, u);
         free(u);
     }
+    if (rawrun.len) {
+        char *u = charset_to_utf8(rawrun.s, rawrun.len, NULL);
+        sb_add(&out, u);
+        free(u);
+    }
     sb_free(&pend);
+    sb_free(&rawrun);
     /* raw 8-bit headers: make sure we return valid UTF-8 */
     char *raw = sb_steal(&out);
     char *r = charset_to_utf8(raw, strlen(raw), "utf-8");

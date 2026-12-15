@@ -116,6 +116,9 @@ char *mime_render_body_ex(mime_msg *m, int prefer_html, const char *html_cmd, in
                           mime_render_info *ri);
 /* free the outputs of a mime_render_info */
 void mime_render_info_free(mime_render_info *ri);
+/* the inline text parts shown after the body part (e.g. the second text
+ * part of a multipart/mixed, a mailing list footer), or NULL */
+char *mime_render_extras(mime_msg *m, mime_part *body, int prefer_html);
 /* add the bare urls of text that are not inside a known link; sorts */
 void mime_text_links(const char *text, mime_link **links, size_t *nlinks);
 void mime_links_free(mime_link *l, size_t n);

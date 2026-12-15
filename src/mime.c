@@ -832,9 +832,77 @@ static int is_ancestor(const mime_part *a, const mime_part *p)
     return 0;
 }
 
+/* Further inline text of the message after the displayed body: the later
+ * siblings of the body (and of each of its ancestors) inside a
+ * multipart/mixed, such as the second text part of an Apple Mail message
+ * (text, image, text) or a mailing list footer. These are shown after the
+ * body rather than listed as attachments. */
+static int extra_candidate(const mime_part *p)
+{
+    return !is_attachment(p) && !p->filename;
+}
+
+static size_t extra_roots(const mime_part *body, const mime_part ***out)
+{
+    const mime_part **v = NULL;
+    size_t n = 0;
+    for (const mime_part *q = body; q && q->parent; q = q->parent) {
+        const mime_part *par = q->parent;
+        if (!par->type || strcmp(par->type, "multipart/mixed") != 0) continue;
+        size_t k = 0;
+        while (k < par->nchild && par->child[k] != q) k++;
+        for (k++; k < par->nchild; k++) {
+            if (!extra_candidate(par->child[k])) continue;
+            v = xrealloc(v, (n + 1) * sizeof(*v));
+            v[n++] = par->child[k];
+        }
+    }
+    *out = v;
+    return n;
+}
+
+/* the text parts to show for one extra root, in order */
+static void extra_texts(mime_part *p, int prefer_html, int depth, mime_part ***v, size_t *n)
+{
+    if (!p || depth > MAX_DEPTH || !extra_candidate(p) || is_message(p)) return;
+    if (p->nchild == 0) {
+        if (!is_multipart(p) && is_text_body_type(p->type)) {
+            *v = xrealloc(*v, (*n + 1) * sizeof(**v));
+            (*v)[(*n)++] = p;
+        }
+        return;
+    }
+    if (strcmp(p->type, "multipart/alternative") == 0 || strcmp(p->type, "multipart/related") == 0) {
+        mime_part *c = choose_body(p, prefer_html, 0, depth);
+        if (c) {
+            *v = xrealloc(*v, (*n + 1) * sizeof(**v));
+            (*v)[(*n)++] = c;
+        }
+        return;
+    }
+    if (strcmp(p->type, "multipart/encrypted") == 0) return;
+    for (size_t i = 0; i < p->nchild; i++) extra_texts(p->child[i], prefer_html, depth + 1, v, n);
+}
+
+/* is p inside one of the extra roots, as displayed text? */
+static int in_extra(const mime_part *p, const mime_part **roots, size_t nroots)
+{
+    if (!is_text_body_type(p->type) || is_attachment(p) || p->filename) return 0;
+    for (size_t i = 0; i < nroots; i++) {
+        if (!is_ancestor(roots[i], p) && roots[i] != p) continue;
+        /* not when an attached message lies in between */
+        for (const mime_part *q = p->parent; q && q != roots[i]; q = q->parent)
+            if (is_message(q)) return 0;
+        return !is_message(roots[i]);
+    }
+    return 0;
+}
+
 typedef struct {
     mime_part *body;
     mime_part *alt; /* body's nearest multipart/alternative ancestor */
+    const mime_part **extra; /* shown after the body (extra_roots) */
+    size_t nextra;
     mime_part **v;
     size_t n, cap;
 } att_ctx;
@@ -853,6 +921,7 @@ static void att_collect(mime_part *p, att_ctx *a)
     if (is_multipart(p)) return;
     if (a->alt && is_ancestor(a->alt, p) && is_text_body_type(p->type) && !is_attachment(p))
         return; /* other alternative of the displayed body */
+    if (in_extra(p, a->extra, a->nextra)) return; /* displayed after the body */
     if (p->body_len == 0 && !p->filename) return; /* empty filler part */
 add:
     if (a->n == a->cap) {
@@ -873,7 +942,9 @@ size_t mime_attachments(mime_msg *m, mime_part *body, mime_part ***out)
             break;
         }
     }
+    if (body) a.nextra = extra_roots(body, &a.extra);
     if (m && m->root) att_collect(m->root, &a);
+    free(a.extra);
     if (out) *out = a.v;
     else free(a.v);
     return a.n;
@@ -1977,6 +2048,81 @@ void mime_render_info_free(mime_render_info *ri)
     ri->nimages = 0;
 }
 
+/* display text of a text/plain part (text: its decoded content, consumed) */
+static char *plain_part_render(const mime_part *b, char *text)
+{
+    const char *ct = mime_part_header(b, "Content-Type");
+    char *fmt = ct ? mime_param(ct, "format") : NULL;
+    if (fmt && strcasecmp(str_trim(fmt), "flowed") == 0) {
+        char *ds = mime_param(ct, "delsp");
+        int delsp = ds && strcasecmp(str_trim(ds), "yes") == 0;
+        free(ds);
+        char *u = unflow(text, delsp);
+        free(text);
+        text = u;
+    }
+    free(fmt);
+    char *fin = finish_text(text, 0);
+    char *out = mime_expand_tabs(fin);
+    free(fin);
+    return out;
+}
+
+/* the further inline text parts after body (see extra_roots), rendered
+ * and joined; NULL if there are none. HTML ones are rendered as plain
+ * text with their link targets written out. */
+char *mime_render_extras(mime_msg *m, mime_part *body, int prefer_html)
+{
+    (void)m;
+    if (!body) return NULL;
+    const mime_part **roots;
+    size_t nr = extra_roots(body, &roots);
+    mime_part **v = NULL;
+    size_t n = 0;
+    for (size_t i = 0; i < nr; i++) extra_texts((mime_part *)roots[i], prefer_html, 0, &v, &n);
+    free(roots);
+    strbuf b;
+    sb_init(&b);
+    for (size_t i = 0; i < n; i++) {
+        char *text = mime_part_text(v[i]);
+        char *r;
+        if (strcmp(v[i]->type, "text/html") == 0) {
+            char *t = html_to_text(text);
+            free(text);
+            char *fin = finish_text(t, 1);
+            r = mime_expand_tabs(fin);
+            free(fin);
+        } else {
+            r = plain_part_render(v[i], text);
+        }
+        if (r && *r) {
+            if (b.len) sb_add(&b, "\n\n");
+            sb_add(&b, r);
+        }
+        free(r);
+    }
+    free(v);
+    if (!b.len) {
+        sb_free(&b);
+        return NULL;
+    }
+    return sb_steal(&b);
+}
+
+/* append the further inline text parts to out: after everything the body
+ * produced, so the body's link and style offsets stay valid */
+static char *append_extra_parts(mime_msg *m, mime_part *body, int prefer_html, char *out)
+{
+    char *extra = mime_render_extras(m, body, prefer_html);
+    if (!extra) return out;
+    size_t l = strlen(out);
+    while (l && out[l - 1] == '\n') l--;
+    char *r = xasprintf("%.*s\n\n%s", (int)l, out, extra);
+    free(out);
+    free(extra);
+    return r;
+}
+
 char *mime_render_body_ex(mime_msg *m, int prefer_html, const char *html_cmd, int width,
                           mime_render_info *ri)
 {
@@ -2063,22 +2209,10 @@ char *mime_render_body_ex(mime_msg *m, int prefer_html, const char *html_cmd, in
         free(tabs);
         sl_free(&urls);
     } else {
-        const char *ct = mime_part_header(b, "Content-Type");
-        char *fmt = ct ? mime_param(ct, "format") : NULL;
-        if (fmt && strcasecmp(str_trim(fmt), "flowed") == 0) {
-            char *ds = mime_param(ct, "delsp");
-            int delsp = ds && strcasecmp(str_trim(ds), "yes") == 0;
-            free(ds);
-            char *u = unflow(text, delsp);
-            free(text);
-            text = u;
-        }
-        free(fmt);
-        char *fin = finish_text(text, 0);
-        out = mime_expand_tabs(fin);
-        free(fin);
+        out = plain_part_render(b, text);
     }
 done:
+    out = append_extra_parts(m, b, prefer_html, out);
     mime_text_links(out, &lv, &ln);
     if (!ri->is_html) html_alt_links(m, &lv, &ln);
     ri->links = lv;
@@ -2337,7 +2471,18 @@ char *addr_format(const mail_addr *a, int encode)
     if (str_empty(a->name)) return xstrdup(email);
     if (!encode) {
         if (!*email) return xstrdup(a->name);
-        return xasprintf("%s <%s>", a->name, email);
+        /* a name with specials ("Doe, Jane") must be quoted, or it reads
+         * back as several addresses */
+        if (!strpbrk(a->name, "()<>[]:;@\\,.\"")) return xasprintf("%s <%s>", a->name, email);
+        strbuf q;
+        sb_init(&q);
+        sb_addc(&q, '"');
+        for (const char *p = a->name; *p; p++) {
+            if (*p == '"' || *p == '\\') sb_addc(&q, '\\');
+            sb_addc(&q, *p);
+        }
+        sb_printf(&q, "\" <%s>", email);
+        return sb_steal(&q);
     }
     /* strip control characters (header injection) */
     char *nm = xstrdup(a->name);

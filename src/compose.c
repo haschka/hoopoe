@@ -33,17 +33,27 @@ int send_itip(const cal_event *ev, const char *ics, const char *method, const ch
  * template file
  * ====================================================================== */
 
+/* a header line of the template: control characters (a decoded subject
+ * may contain newlines) would otherwise start new lines such as "Attach:" */
+static void template_line(strbuf *b, const char *key, const char *v)
+{
+    sb_printf(b, "%s: ", key);
+    for (const char *p = v ? v : ""; *p; p++)
+        sb_addc(b, ((unsigned char)*p < 32 || *p == 127) ? ' ' : *p);
+    sb_addc(b, '\n');
+}
+
 static char *template_text(const compose_t *c)
 {
     strbuf b;
     sb_init(&b);
-    sb_printf(&b, "From: %s\n", c->from ? c->from : "");
-    sb_printf(&b, "To: %s\n", c->to ? c->to : "");
-    sb_printf(&b, "Cc: %s\n", c->cc ? c->cc : "");
-    sb_printf(&b, "Bcc: %s\n", c->bcc ? c->bcc : "");
-    sb_printf(&b, "Subject: %s\n", c->subject ? c->subject : "");
+    template_line(&b, "From", c->from);
+    template_line(&b, "To", c->to);
+    template_line(&b, "Cc", c->cc);
+    template_line(&b, "Bcc", c->bcc);
+    template_line(&b, "Subject", c->subject);
     for (size_t i = 0; i < c->natt; i++)
-        if (c->att[i].path) sb_printf(&b, "Attach: %s\n", c->att[i].path);
+        if (c->att[i].path) template_line(&b, "Attach", c->att[i].path);
     sb_add(&b, SEPARATOR "\n");
     sb_add(&b, c->body ? c->body : "");
     return sb_steal(&b);
@@ -214,34 +224,116 @@ static int edit_draft(draft_t *d)
     return changed;
 }
 
-static void save_draft(draft_t *d)
+/* an address header of a received message as an editable list: parsed
+ * from the raw header (decoding first would turn an encoded "Doe, Jane"
+ * into two addresses) and written back with names quoted as needed */
+static char *header_addrs(const mime_msg *mm, const char *name)
 {
-    int df = folder_special(FOLDER_DRAFTS);
-    if (df < 0 || !A->imap) {
-        ui_error("No drafts folder");
-        return;
+    const char *raw = mime_header(mm, name);
+    if (!raw) return NULL;
+    mail_addr *a;
+    size_t n = addr_parse(raw, &a);
+    strbuf b;
+    sb_init(&b);
+    for (size_t i = 0; i < n; i++) {
+        char *f = addr_format(&a[i], 0);
+        if (b.len) sb_add(&b, ", ");
+        sb_add(&b, f);
+        free(f);
     }
+    addr_free(a, n);
+    return sb_steal(&b);
+}
+
+/* the message text for quoting or forwarding: in text rendered from HTML
+ * the link targets exist only as link data, so write each one after its
+ * text ("click here <https://...>"), or the recipient could not follow it */
+static char *text_with_urls(const msgbody *b)
+{
+    const char *t = b->text ? b->text : "";
+    if (!b->from_html || !b->nlinks) return xstrdup(t);
+    size_t tl = strlen(t), pos = 0;
+    strbuf o;
+    sb_init(&o);
+    for (size_t i = 0; i < b->nlinks; i++) {
+        const mime_link *l = &b->links[i];
+        if (!l->label || !l->url || !*l->url || l->url[0] == '#' || !strcmp(l->label, l->url) ||
+            str_istarts(l->url, "cid:") || str_istarts(l->url, "javascript:"))
+            continue;
+        /* only after the last piece of a link split by the layout */
+        int later = 0;
+        for (size_t j = i + 1; j < b->nlinks && !later; j++)
+            later = l->occ >= 0 && b->links[j].occ == l->occ;
+        if (later || l->end > tl || l->end < pos) continue;
+        /* the url is already visible right there (e.g. "<url>" labels) */
+        if (strstr(l->label, l->url)) continue;
+        sb_addn(&o, t + pos, l->end - pos);
+        sb_printf(&o, " <%s>", l->url);
+        pos = l->end;
+    }
+    sb_add(&o, t + pos);
+    return sb_steal(&o);
+}
+
+/* keep a message the server could not take as a file in the data
+ * directory (subdir "drafts" or "unsaved-sent"); returns the path or NULL */
+static char *save_local(const char *subdir, const char *msg, size_t len)
+{
+    char *dd = data_dir();
+    char *dir = xasprintf("%s/%s", dd, subdir);
+    free(dd);
+    char *path = NULL;
+    if (mkdir_p(dir, 0700) == 0) {
+        char ts[32];
+        time_t now = time(NULL);
+        strftime(ts, sizeof(ts), "%Y%m%d-%H%M%S", localtime(&now));
+        path = xasprintf("%s/%s-%d.eml", dir, ts, (int)getpid());
+        if (write_file(path, msg, len) < 0) {
+            free(path);
+            path = NULL;
+        }
+    }
+    free(dir);
+    return path;
+}
+
+/* 0 if the draft is safe (on the server or in a local file) */
+static int save_draft(draft_t *d)
+{
     size_t len;
     char *err = NULL;
     char *msg = mime_build(&d->c, &len, NULL, &err);
     if (!msg) {
         ui_error("%s", err ? err : "Cannot build message");
         free(err);
-        return;
+        return -1;
     }
-    if (imap_append(A->imap, A->folders[df].name, msg, len, MF_DRAFT | MF_SEEN) < 0)
-        ui_error("Saving draft failed: %s", imap_error(A->imap));
-    else
-        ui_message("Draft saved to %s", A->folders[df].display);
+    int df = folder_special(FOLDER_DRAFTS);
+    const char *why = df < 0 ? "no drafts folder" : !A->imap ? "not connected" : NULL;
+    if (!why) {
+        if (imap_append(A->imap, A->folders[df].name, msg, len, MF_DRAFT | MF_SEEN) == 0) {
+            ui_message("Draft saved to %s", A->folders[df].display);
+            free(msg);
+            return 0;
+        }
+        why = imap_error(A->imap);
+    }
+    char *path = save_local("drafts", msg, len);
     free(msg);
+    if (!path) {
+        ui_error("Saving draft failed (%s), and so did saving it locally", why);
+        return -1;
+    }
+    ui_error("Saving draft on the server failed (%s); kept in %s", why, path);
+    free(path);
+    return 0;
 }
 
 static void mark_original(draft_t *d)
 {
     if (!d->orig_uid || !A->imap || d->orig_folder < 0) return;
     unsigned flag = d->kind == COMPOSE_FORWARD ? MF_FORWARDED : MF_ANSWERED;
-    const char *cur = imap_selected(A->imap);
-    if (!cur || strcmp(cur, A->folders[d->orig_folder].name) != 0) {
+    if (!imap_selected_rw(A->imap, A->folders[d->orig_folder].name)) {
         unsigned ex;
         if (imap_select(A->imap, A->folders[d->orig_folder].name, 0, &ex) < 0) return;
     }
@@ -249,7 +341,9 @@ static void mark_original(draft_t *d)
     snprintf(set, sizeof(set), "%u", d->orig_uid);
     if (imap_store_flags(A->imap, set, flag, 1) == 0)
         for (size_t i = 0; i < A->nmsgs; i++)
-            if (A->msgs[i].uid == d->orig_uid) A->msgs[i].flags |= flag;
+            if (A->msgs[i].uid == d->orig_uid &&
+                (A->msg_folder ? A->msg_folder[i] : A->cur_folder) == d->orig_folder)
+                A->msgs[i].flags |= flag;
     /* go back to the folder being shown */
     if (A->cur_folder >= 0 && A->cur_folder != d->orig_folder) {
         unsigned ex;
@@ -396,8 +490,8 @@ static void review_loop_inner(draft_t *d)
             break;
         }
         case 'P':
-            save_draft(d);
-            return;
+            if (save_draft(d) == 0) return;
+            break; /* nowhere to keep it: stay here rather than lose it */
         case 'q':
         case CTRL('g'):
             if (ui_yes_no("Discard this message?")) {
@@ -435,10 +529,27 @@ static char *quote_text(const char *text)
     strbuf b;
     sb_init(&b);
     const char *p = text ? text : "";
+    /* leave out the signature: the part after the last "-- " line, if it
+     * is short and holds no quoted text (a signature placed above the
+     * quoted history must not cut the history off) */
+    const char *sig = NULL;
+    for (const char *q = p; q && *q;) {
+        if (!strncmp(q, "-- \n", 4) || !strcmp(q, "-- ")) sig = q;
+        q = strchr(q, '\n');
+        if (q) q++;
+    }
+    if (sig) {
+        int lines = 0, quoted = 0;
+        for (const char *q = strchr(sig, '\n'); q && q[1]; q = strchr(q + 1, '\n')) {
+            lines++;
+            if (q[1] == '>') quoted = 1;
+        }
+        if (lines > 15 || quoted) sig = NULL;
+    }
     while (*p) {
         const char *e = strchr(p, '\n');
         size_t n = e ? (size_t)(e - p) : strlen(p);
-        if (n == 3 && !strncmp(p, "-- ", 3)) break; /* don't quote the signature */
+        if (p == sig) break; /* don't quote the signature */
         sb_add(&b, n ? (p[0] == '>' ? ">" : "> ") : ">");
         sb_addn(&b, p, n);
         sb_addc(&b, '\n');
@@ -519,10 +630,10 @@ void compose_start(int kind)
     sb_init(&body);
     if (kind == COMPOSE_REPLY || kind == COMPOSE_REPLY_ALL) {
         mime_msg *mm = b->mm;
-        char *from = mime_header_decoded(mm, "From");
-        char *replyto = mime_header_decoded(mm, "Reply-To");
-        char *to = mime_header_decoded(mm, "To");
-        char *cc = mime_header_decoded(mm, "Cc");
+        char *from = header_addrs(mm, "From");
+        char *replyto = header_addrs(mm, "Reply-To");
+        char *to = header_addrs(mm, "To");
+        char *cc = header_addrs(mm, "Cc");
         /* replying to my own message: reply to its recipients */
         mail_addr *fa;
         size_t nf = addr_parse(from, &fa);
@@ -552,7 +663,9 @@ void compose_start(int kind)
             strftime(date, sizeof(date), "%a, %d %b %Y at %H:%M", &tm);
         }
         sb_printf(&body, "\nOn %s, %s wrote:\n", date, m->from_name ? m->from_name : from);
-        char *q = quote_text(b->text);
+        char *full = text_with_urls(b);
+        char *q = quote_text(full);
+        free(full);
         sb_add(&body, q);
         free(q);
         sb_add(&body, "\n");
@@ -574,7 +687,9 @@ void compose_start(int kind)
         sb_printf(&body, "From: %s\nDate: %s\nSubject: %s\nTo: %s\n", from, date, subj, to);
         if (!str_empty(cc)) sb_printf(&body, "Cc: %s\n", cc);
         sb_add(&body, "\n");
-        sb_add(&body, b->text ? b->text : "");
+        char *full = text_with_urls(b);
+        sb_add(&body, full);
+        free(full);
         sb_add(&body, "\n");
         free(from); free(to); free(cc); free(date); free(subj);
         /* carry the original attachments */
@@ -588,9 +703,9 @@ void compose_start(int kind)
         }
     } else if (kind == COMPOSE_DRAFT) {
         mime_msg *mm = b->mm;
-        d.c.to = mime_header_decoded(mm, "To");
-        d.c.cc = mime_header_decoded(mm, "Cc");
-        d.c.bcc = mime_header_decoded(mm, "Bcc");
+        d.c.to = header_addrs(mm, "To");
+        d.c.cc = header_addrs(mm, "Cc");
+        d.c.bcc = header_addrs(mm, "Bcc");
         d.c.subject = mime_header_decoded(mm, "Subject");
         sb_add(&body, b->text ? b->text : "");
         for (size_t i = 0; i < b->natt; i++) {
@@ -719,16 +834,20 @@ int send_message(compose_t *c, int ask)
         return -1;
     }
     /* copy to Sent */
-    if (A->s.save_sent && A->imap) {
+    if (A->s.save_sent) {
         int sf = folder_special(FOLDER_SENT);
-        if (sf >= 0) {
-            if (imap_append(A->imap, A->folders[sf].name, msg, len, MF_SEEN) < 0)
-                ui_error("Sent, but saving to %s failed: %s", A->folders[sf].display,
-                         imap_error(A->imap));
-            else
-                ui_message("Message sent and saved to %s", A->folders[sf].display);
+        const char *why = NULL;
+        if (sf < 0) why = "no Sent folder found";
+        else if (!A->imap) why = "not connected";
+        else if (imap_append(A->imap, A->folders[sf].name, msg, len, MF_SEEN) < 0)
+            why = imap_error(A->imap);
+        if (!why) {
+            ui_message("Message sent and saved to %s", A->folders[sf].display);
         } else {
-            ui_message("Message sent (no Sent folder found)");
+            char *path = save_local("unsaved-sent", msg, len);
+            if (path) ui_error("Sent, but not saved to the Sent folder (%s); copy kept in %s", why, path);
+            else ui_error("Sent, but not saved to the Sent folder (%s)", why);
+            free(path);
         }
     } else {
         ui_message("Message sent");

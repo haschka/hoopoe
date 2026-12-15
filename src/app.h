@@ -62,6 +62,12 @@ typedef struct {
     mime_msg *mm;          /* the message as received (headers, source) */
     mime_msg *inner;       /* decrypted / signed content, or NULL */
     crypto_result crypto;  /* encryption / signature status */
+    int inline_done;       /* inline PGP looked at (once, not per rendering) */
+    int inline_force;      /* the user asked to decrypt a mixed inline block */
+    int inline_block;      /* the text has an inline PGP block */
+    char *inline_text;     /* body text after inline PGP processing, or NULL */
+    char *crypto_base;     /* crypto.status before inline processing */
+    unsigned crypto_base_flags;
     char *text;            /* rendered body text (unwrapped) */
     int html;              /* html preferred when rendering */
     int from_html;         /* text was rendered from an html part */

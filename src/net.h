@@ -30,6 +30,9 @@ char *net_readline(net_conn *c, size_t *len);
 int net_read_exact(net_conn *c, char *buf, size_t n);
 /* 1 if data is available within timeout_ms, 0 on timeout, -1 on error */
 int net_wait_readable(net_conn *c, int timeout_ms);
+/* without blocking: 1 if a complete line can be read, 0 if not yet, -1 if
+ * the connection failed. Reads what has arrived into the buffer. */
+int net_line_ready(net_conn *c);
 void net_close(net_conn *c);
 
 #endif

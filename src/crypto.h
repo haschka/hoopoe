@@ -40,10 +40,14 @@ void crypto_set_passphrase_cb(char *(*cb)(const char *hint, int bad));
  * filled (flags 0 when nothing was done). */
 mime_msg *crypto_process(mime_msg *m, crypto_result *res);
 
-/* inline PGP in a text body: decrypts -----BEGIN PGP MESSAGE----- blocks
- * and verifies clear-signed text. Returns new text or NULL if none found;
- * flags/status are merged into res. */
-char *crypto_inline(const char *text, crypto_result *res);
+/* inline PGP in a text body: decrypts a -----BEGIN PGP MESSAGE----- block
+ * or verifies clear-signed text. Returns new text or NULL if nothing was
+ * done; flags/status are merged into res. When there is other text around
+ * the block, the processed part is set off by marker lines, and an
+ * encrypted block is only decrypted if decrypt_mixed is set (an attacker
+ * could embed an intercepted block in a message of their own and have the
+ * plaintext quoted back in the reply). */
+char *crypto_inline(const char *text, crypto_result *res, int decrypt_mixed);
 
 void crypto_result_free(crypto_result *r);
 
