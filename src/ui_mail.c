@@ -219,7 +219,11 @@ static void lines_free(void)
     A->lines = NULL;
     A->nlines = 0;
     A->lines_width = 0;
-    for (size_t i = 0; i < A->nimages; i++) free(A->images[i].sixel);
+    for (size_t i = 0; i < A->nimages; i++) {
+        free(A->images[i].sixel);
+        sixel_img_free(A->images[i].dec);
+        free(A->images[i].crop);
+    }
     free(A->images);
     A->images = NULL;
     A->nimages = 0;
@@ -1372,6 +1376,7 @@ static void layout_body(int w)
             if (!six) continue;
             A->images = xrealloc(A->images, (A->nimages + 1) * sizeof(bimage));
             bimage *im = &A->images[A->nimages];
+            memset(im, 0, sizeof(*im));
             im->part = ap;
             im->sixel = six;
             im->sixlen = sl;
@@ -1762,6 +1767,28 @@ static void draw_placeholder(int y, int h, const char *msg)
     put_str(y + h / 2, L.tx + HP_MAX(0, (L.tw - mw) / 2), L.tw, sty(C_DIM), msg);
 }
 
+/* im cut to its cell rows top .. top+n-1 (im->crop), 0 if that fails */
+static int image_crop(bimage *im, int top, int n)
+{
+    if (im->crop && im->crop_top == top && im->crop_n == n) return 1;
+    if (!im->dec && !im->dec_failed) {
+        im->dec = sixel_decode(im->sixel, im->sixlen);
+        im->dec_failed = !im->dec;
+    }
+    if (!im->dec || A->cell_h <= 0) return 0;
+    int y0 = top * A->cell_h, ph = n * A->cell_h;
+    if (y0 >= sixel_img_height(im->dec)) return 0;
+    size_t len;
+    char *c = sixel_crop(im->dec, y0, ph, &len);
+    if (!c) return 0;
+    free(im->crop);
+    im->crop = c;
+    im->croplen = len;
+    im->crop_top = top;
+    im->crop_n = n;
+    return 1;
+}
+
 static void draw_body(void)
 {
     int y = L.body_y, h = L.body_h, x = L.tx, tw = L.tw;
@@ -1790,11 +1817,16 @@ static void draw_body(void)
             continue;
         }
         if (l->style == BL_IMAGE) {
-            if (l->image_row == 0 && l->image >= 0) {
+            /* the image starts here, or above the view: show what is visible */
+            if ((l->image_row == 0 || r == 0) && l->image >= 0) {
                 bimage *im = &A->images[l->image];
-                if (r + im->rows <= h)
-                    ui_image_add(y + r, x + im->xoff, im->sixel, im->sixlen, im->rows);
-                else put_str(y + r, x, tw, sty(C_DIM), "(scroll down to see the image)");
+                int vis = HP_MIN(im->rows - l->image_row, h - r);
+                if (l->image_row == 0 && vis == im->rows)
+                    ui_image_add(y + r, x + im->xoff, im->sixel, im->sixlen, im->rows, im->cols);
+                else if (vis > 0 && image_crop(im, l->image_row, vis))
+                    ui_image_add(y + r, x + im->xoff, im->crop, im->croplen, vis, im->cols);
+                else if (l->image_row == 0)
+                    put_str(y + r, x, tw, sty(C_DIM), "(scroll down to see the image)");
             }
             continue;
         }

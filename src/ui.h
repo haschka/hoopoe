@@ -96,6 +96,7 @@ void ui_follow_url(const char *url);
 #define KFUNC 0x2000000 /* curses KEY_* codes are KFUNC | KEY_x */
 #define CTRL(c) ((c) & 0x1f)
 int ui_getkey(int timeout_ms); /* -1 on timeout; Meta keys have KMETA set */
+int ui_input_pending(void);    /* input is waiting to be read */
 #define KEY_MOUSE_EV (KFUNC | KEY_MOUSE) /* ui_getkey: a mouse event, see ui_last_mouse */
 const mouse_ev *ui_last_mouse(void);
 char *hp_key_name(int k);          /* malloc'd "C-x", "M-<", "RET" ... */
@@ -183,7 +184,7 @@ int ui_run_external(const char *cmd);
 int ui_edit_file(const char *path);
 void ui_force_full_redraw(void);
 /* register a sixel image to be drawn at screen position after refresh */
-void ui_image_add(int y, int x, const char *data, size_t len, int rows);
+void ui_image_add(int y, int x, const char *data, size_t len, int rows, int cols);
 /* key hints shown in the echo area when it is empty */
 const char *const *mail_hints(void);
 const char *const *cal_hints(void);

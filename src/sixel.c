@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <fcntl.h>
@@ -426,4 +427,201 @@ char *sixel_encode(const unsigned char *data, size_t len, int max_w, int max_h,
     *w = iw;
     *h = ih;
     return out;
+}
+
+/* ======================================================================
+ * cropping: a message image that is only partly in view is shown cut to
+ * the visible cell rows, so it scrolls smoothly instead of popping in and
+ * out.  The sixel we made is decoded once into palette indices, and the
+ * visible rows are encoded again on demand (no ImageMagick round trip).
+ * ====================================================================== */
+
+#define SIX_NONE 0xFFFF   /* a pixel no sixel painted: stays transparent */
+#define SIX_MAXREG 1024   /* colour registers we keep */
+
+struct sixel_img {
+    int w, h;
+    uint16_t *px;        /* w * h palette indices or SIX_NONE */
+    char *intro;         /* "ESC P ... q" */
+    char *palette;       /* the colour definitions, verbatim */
+    int ncolors;         /* 1 + highest register used */
+};
+
+static int six_num(const char *s, size_t n, size_t *i)
+{
+    long v = 0;
+    while (*i < n && isdigit((unsigned char)s[*i])) {
+        if (v < 100000) v = v * 10 + (s[*i] - '0');
+        (*i)++;
+    }
+    return (int)v;
+}
+
+/* one pass over the data; with px == NULL it only measures */
+static int six_scan(const char *s, size_t n, size_t start, struct sixel_img *im, strbuf *pal)
+{
+    int x = 0, band = 0, color = 0, maxx = 0, maxy = 0;
+    for (size_t i = start; i < n;) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\033') break;
+        if (c == '"') { /* raster attributes: Pan;Pad;Ph;Pv */
+            int v[4] = {0, 0, 0, 0}, k = 0;
+            i++;
+            for (;;) {
+                v[k] = six_num(s, n, &i);
+                if (i < n && s[i] == ';' && k < 3) { k++; i++; }
+                else break;
+            }
+            if (v[2] > maxx) maxx = v[2];
+            if (v[3] > maxy) maxy = v[3];
+            continue;
+        }
+        if (c == '#') {
+            size_t at = i++;
+            int reg = six_num(s, n, &i);
+            if (i < n && s[i] == ';') { /* a definition: #reg;sys;a;b;c */
+                while (i < n && (s[i] == ';' || isdigit((unsigned char)s[i]))) i++;
+                if (pal && reg < SIX_MAXREG) sb_addn(pal, s + at, i - at);
+            }
+            color = reg;
+            if (reg < SIX_MAXREG && reg + 1 > im->ncolors) im->ncolors = reg + 1;
+            continue;
+        }
+        if (c == '$') { x = 0; i++; continue; }
+        if (c == '-') { x = 0; band++; i++; continue; }
+        int rep = 1;
+        if (c == '!') {
+            i++;
+            rep = six_num(s, n, &i);
+            if (i >= n) break;
+            c = (unsigned char)s[i];
+        }
+        i++;
+        if (c < '?' || c > '~') continue;
+        int bits = c - '?';
+        if (rep < 1) rep = 1;
+        if (im->px && bits && color < SIX_MAXREG) {
+            for (int k = 0; k < 6; k++) {
+                if (!(bits & (1 << k))) continue;
+                int y = band * 6 + k;
+                if (y >= im->h) break;
+                uint16_t *row = im->px + (size_t)y * (size_t)im->w;
+                for (int r = 0; r < rep && x + r < im->w; r++) row[x + r] = (uint16_t)color;
+            }
+        }
+        if (bits) {
+            int top = band * 6 + 6;
+            for (int k = 5; k >= 0; k--, top--)
+                if (bits & (1 << k)) break;
+            if (top > maxy) maxy = top;
+        }
+        x += rep;
+        if (x > maxx) maxx = x;
+        if (x > 16384 || band > 16384 / 6) return -1;
+    }
+    if (!im->px) {
+        im->w = maxx;
+        im->h = maxy;
+    }
+    return 0;
+}
+
+sixel_img *sixel_decode(const char *s, size_t n)
+{
+    if (!s || n < 5 || s[0] != '\033' || s[1] != 'P') return NULL;
+    const char *q = memchr(s, 'q', n);
+    if (!q) return NULL;
+    size_t start = (size_t)(q + 1 - s);
+    sixel_img *im = xcalloc(1, sizeof(*im));
+    if (six_scan(s, n, start, im, NULL) < 0 || im->w < 1 || im->h < 1 ||
+        (long)im->w * im->h > 64L * 1024 * 1024) {
+        free(im);
+        return NULL;
+    }
+    im->px = xmalloc((size_t)im->w * (size_t)im->h * sizeof(uint16_t));
+    for (size_t k = 0; k < (size_t)im->w * (size_t)im->h; k++) im->px[k] = SIX_NONE;
+    strbuf pal;
+    sb_init(&pal);
+    sb_add(&pal, "");
+    im->ncolors = 0;
+    six_scan(s, n, start, im, &pal);
+    im->palette = pal.s;
+    im->intro = xstrndup(s, start);
+    return im;
+}
+
+void sixel_img_free(sixel_img *im)
+{
+    if (!im) return;
+    free(im->px);
+    free(im->intro);
+    free(im->palette);
+    free(im);
+}
+
+int sixel_img_height(const sixel_img *im) { return im ? im->h : 0; }
+
+static void six_run(strbuf *b, int ch, int n)
+{
+    if (n <= 0) return;
+    if (n > 3) {
+        sb_printf(b, "!%d%c", n, ch);
+        return;
+    }
+    char c = (char)ch;
+    while (n--) sb_addn(b, &c, 1);
+}
+
+char *sixel_crop(const sixel_img *im, int y0, int h, size_t *outlen)
+{
+    if (!im || y0 < 0 || y0 >= im->h || h < 1) return NULL;
+    if (y0 + h > im->h) h = im->h - y0;
+    int w = im->w, nc = im->ncolors ? im->ncolors : 1;
+    strbuf b;
+    sb_init(&b);
+    sb_add(&b, im->intro);
+    sb_printf(&b, "\"1;1;%d;%d", w, h);
+    sb_add(&b, im->palette);
+    /* per band: the six bits of each column, for every colour present */
+    unsigned char *bits = xcalloc((size_t)nc, (size_t)w);
+    int *used = xmalloc((size_t)nc * sizeof(int));
+    char *seen = xcalloc((size_t)nc, 1);
+    for (int by = 0; by < h; by += 6) {
+        int nused = 0;
+        for (int k = 0; k < 6 && by + k < h; k++) {
+            const uint16_t *row = im->px + (size_t)(y0 + by + k) * (size_t)w;
+            for (int x = 0; x < w; x++) {
+                uint16_t c = row[x];
+                if (c == SIX_NONE || c >= nc) continue;
+                if (!seen[c]) {
+                    seen[c] = 1;
+                    used[nused++] = c;
+                }
+                bits[(size_t)c * (size_t)w + (size_t)x] |= (unsigned char)(1 << k);
+            }
+        }
+        for (int u = 0; u < nused; u++) {
+            int c = used[u];
+            unsigned char *r = bits + (size_t)c * (size_t)w;
+            sb_printf(&b, "#%d", c);
+            int last = w;
+            while (last > 0 && !r[last - 1]) last--;
+            for (int x = 0; x < last;) {
+                int e = x;
+                while (e < last && r[e] == r[x]) e++;
+                six_run(&b, '?' + r[x], e - x);
+                x = e;
+            }
+            if (u + 1 < nused) sb_add(&b, "$");
+            memset(r, 0, (size_t)w);
+            seen[c] = 0;
+        }
+        if (by + 6 < h) sb_add(&b, "-");
+    }
+    free(bits);
+    free(used);
+    free(seen);
+    sb_add(&b, "\033\\");
+    *outlen = b.len;
+    return b.s;
 }

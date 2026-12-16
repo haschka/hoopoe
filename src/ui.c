@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <curses.h>
@@ -720,7 +721,48 @@ static int mouse_raw(wint_t c)
     return -1;
 }
 
+/* more input is already waiting: a redraw now would only be overwritten, so
+ * callers skip it and catch up (mouse drags and wheel turns arrive far faster
+ * than a full screen can be drawn, and would otherwise queue up and trail) */
+int ui_input_pending(void)
+{
+    struct pollfd p = {STDIN_FILENO, POLLIN, 0};
+    return poll(&p, 1, 0) > 0 && (p.revents & POLLIN);
+}
+
+/* whether to skip this redraw: input is pending, but never for longer than
+ * ~80ms at a stretch so a continuous drag still shows where it is */
+static long long coalesce_since;
+static int coalesce_redraw(void)
+{
+    if (!ui_input_pending()) {
+        coalesce_since = 0;
+        return 0;
+    }
+    long long t = now_ms();
+    if (!coalesce_since) coalesce_since = t;
+    if (t - coalesce_since < 80) return 1;
+    coalesce_since = t;
+    return 0;
+}
+
+/* when the last two input events arrived (for deferring images while
+ * scrolling fast) */
+static long long input_ms, input_prev_ms;
+
+static int getkey_raw(int timeout_ms);
+
 int ui_getkey(int timeout_ms)
+{
+    int k = getkey_raw(timeout_ms);
+    if (k >= 0) {
+        input_prev_ms = input_ms;
+        input_ms = now_ms();
+    }
+    return k;
+}
+
+static int getkey_raw(int timeout_ms)
 {
     for (;;) {
         timeout(timeout_ms);
@@ -1568,12 +1610,12 @@ static void draw_echo(void)
 }
 
 /* image overlays recorded by the mail view during drawing */
-typedef struct { int y, x; const char *data; size_t len; int rows; } img_slot;
+typedef struct { int y, x; const char *data; size_t len; int rows, cols; } img_slot;
 static img_slot img_cur[16], img_prev[16];
 static int nimg_cur, nimg_prev;
 static int force_images;
 
-void ui_image_add(int y, int x, const char *data, size_t len, int rows)
+void ui_image_add(int y, int x, const char *data, size_t len, int rows, int cols)
 {
     if (nimg_cur >= 16) return;
     img_cur[nimg_cur].y = y;
@@ -1581,6 +1623,7 @@ void ui_image_add(int y, int x, const char *data, size_t len, int rows)
     img_cur[nimg_cur].data = data;
     img_cur[nimg_cur].len = len;
     img_cur[nimg_cur].rows = rows;
+    img_cur[nimg_cur].cols = cols;
     nimg_cur++;
 }
 
@@ -1589,7 +1632,8 @@ static int images_same(void)
     if (nimg_cur != nimg_prev) return 0;
     for (int i = 0; i < nimg_cur; i++)
         if (img_cur[i].y != img_prev[i].y || img_cur[i].x != img_prev[i].x ||
-            img_cur[i].data != img_prev[i].data)
+            img_cur[i].data != img_prev[i].data || img_cur[i].len != img_prev[i].len ||
+            img_cur[i].rows != img_prev[i].rows)
             return 0;
     return 1;
 }
@@ -1608,17 +1652,49 @@ static void draw_frame(void)
     draw_echo();
 }
 
+static int images_deferred;
+
+int ui_images_deferred(void) { return images_deferred; }
+
+/* in the middle of fast scrolling (input arriving in quick succession):
+ * moving images are left out until it pauses, since every step would send
+ * the terminal a whole image again and it could not keep up */
+#define IMAGE_SETTLE_MS 60
+static int defer_images(void)
+{
+    long long t = now_ms();
+    if (t - input_ms >= IMAGE_SETTLE_MS) return 0;
+    return ui_input_pending() || input_ms - input_prev_ms < IMAGE_SETTLE_MS;
+}
+
 static void emit_images(void)
 {
     int same = images_same();
+    int defer = nimg_cur && !same && defer_images();
+    images_deferred = defer;
     if (!same || force_images) {
-        /* make curses repaint the cells that held old images */
+        /* Wipe the old images off the terminal before curses updates it:
+         * only printed characters remove sixel pixels in xterm (the erase
+         * sequences curses uses for blank cells leave them), and when curses
+         * scrolls a region to move text, the pixels move along with it -
+         * either way fragments of old images stayed behind. */
+        if (nimg_prev) {
+            printf("\0337\033[m");
+            for (int i = 0; i < nimg_prev; i++) {
+                int w = HP_MIN(img_prev[i].cols, COLS - img_prev[i].x);
+                for (int r = 0; r < img_prev[i].rows && img_prev[i].y + r < LINES; r++)
+                    if (w > 0) printf("\033[%d;%dH%*s", img_prev[i].y + r + 1, img_prev[i].x + 1, w, "");
+            }
+            printf("\0338");
+            fflush(stdout);
+        }
+        /* and make curses repaint those cells */
         for (int i = 0; i < nimg_prev; i++)
             wredrawln(stdscr, img_prev[i].y, img_prev[i].rows);
     }
     curs_set(0);
     refresh();
-    if (nimg_cur && (!same || force_images || A->dirty)) {
+    if (nimg_cur && !defer && (!same || force_images || A->dirty)) {
         for (int i = 0; i < nimg_cur; i++) {
             /* save cursor, position, draw, restore */
             printf("\0337\033[%d;%dH", img_cur[i].y + 1, img_cur[i].x + 1);
@@ -1628,7 +1704,7 @@ static void emit_images(void)
         fflush(stdout);
     }
     memcpy(img_prev, img_cur, sizeof(img_cur));
-    nimg_prev = nimg_cur;
+    nimg_prev = defer ? 0 : nimg_cur; /* deferred: nothing is on screen */
     force_images = 0;
     A->dirty = 0;
 }
@@ -2210,16 +2286,29 @@ void ui_pager(const char *title, const char *text)
     size_t sel_a = 0, sel_b = 0;
     int dragging = 0;
     size_t tlen = strlen(text);
+    /* the view behind the pager does not change while it is open: draw it
+     * (and wrap the text) only when the screen size changes, not on every
+     * mouse movement - a full calendar or mail redraw per drag event made
+     * the selection crawl behind the pointer */
+    int base_lines = -1, base_cols = -1, wrap_w = -1;
     for (;;) {
-        draw_frame();
+        if (LINES != base_lines || COLS != base_cols) {
+            draw_frame();
+            base_lines = LINES;
+            base_cols = COLS;
+        }
         int bw = HP_MIN(COLS - 4, 100), bh = LINES - 4;
         if (bw < 20 || bh < 5) { bw = COLS; bh = LINES; }
         int bx = (COLS - bw) / 2, by = (LINES - bh) / 2;
         int tw = bw - 4, tx = bx + 2, ty = by + 1;
-        sl_free(&lines);
-        sl_init(&lines);
-        free(offs);
-        pager_wrap(text, tw, &lines, &offs);
+        if (tw != wrap_w) {
+            sl_free(&lines);
+            sl_init(&lines);
+            free(offs);
+            offs = NULL;
+            pager_wrap(text, tw, &lines, &offs);
+            wrap_w = tw;
+        }
         int inner = bh - 2;
         long maxtop = (long)lines.n - inner;
         if (maxtop < 0) maxtop = 0;
@@ -2263,8 +2352,9 @@ void ui_pager(const char *title, const char *text)
         hx += put_hints(by + bh - 1, hx, bw / 2, keys);
         put_str(by + bh - 1, hx, 1, sty(C_BORDER), " ");
         draw_scroll_edge(by + 1, bx + bw - 1, inner, top, (long)lines.n);
-        refresh();
-        int k = ui_getkey(-1);
+        int skipped = coalesce_redraw();
+        if (!skipped) refresh();
+        int k = ui_getkey(skipped ? 30 : -1);
         if (k == KEY_MOUSE_EV) {
             const mouse_ev *me = ui_last_mouse();
             int inside = me->y >= by && me->y < by + bh && me->x >= bx && me->x < bx + bw;
@@ -2310,6 +2400,7 @@ void ui_pager(const char *title, const char *text)
                     for (size_t j = 0; j < nlinks; j++)
                         if (sel_a >= links[j].start && sel_a < links[j].end) {
                             ui_follow_url(links[j].url);
+                            base_lines = -1; /* it may have left the screen */
                             break;
                         }
                 }
@@ -2811,10 +2902,15 @@ void ui_main_loop(void)
     A->last_check = time(NULL);
     time_t last_minute = 0;
     while (!A->quit) {
-        ui_redraw();
-        int timeout_ms = A->body_wanted ? 150 : 1000;
+        /* a skipped redraw is caught up after a short wait if the pending
+         * input turns out to be nothing (an ignored mouse report) */
+        int skipped = coalesce_redraw();
+        if (!skipped) ui_redraw();
+        int timeout_ms = skipped ? 30 : ui_images_deferred() ? IMAGE_SETTLE_MS + 10
+                                       : A->body_wanted ? 150 : 1000;
         int k = ui_getkey(timeout_ms);
         if (k < 0) {
+            if (skipped || ui_images_deferred()) continue; /* just catch up the redraw */
             mail_idle();
             time_t now = time(NULL);
             if (A->s.check_interval > 0 && now - A->last_check >= A->s.check_interval) {

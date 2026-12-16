@@ -19,4 +19,12 @@ int sixel_cell_size(int *cell_w, int *cell_h);
 char *sixel_encode(const unsigned char *data, size_t len, int max_w, int max_h,
                    size_t *outlen, int *w, int *h);
 
+/* A sixel sequence decoded for cropping (only sequences hoopoe made). */
+typedef struct sixel_img sixel_img;
+sixel_img *sixel_decode(const char *six, size_t len); /* NULL if unusable */
+void sixel_img_free(sixel_img *im);
+int sixel_img_height(const sixel_img *im);            /* in pixels */
+/* a sixel sequence of pixel rows y0 .. y0+h-1 (malloc'd) */
+char *sixel_crop(const sixel_img *im, int y0, int h, size_t *outlen);
+
 #endif

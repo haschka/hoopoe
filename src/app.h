@@ -38,6 +38,11 @@ typedef struct {
     int cols, rows; /* size in character cells */
     int failed;
     int xoff;       /* column offset inside the text */
+    struct sixel_img *dec; /* decoded for cropping, made on demand */
+    int dec_failed;
+    char *crop;     /* the last cropped part shown: cell rows crop_top.. */
+    size_t croplen;
+    int crop_top, crop_n;
 } bimage;
 
 /* an image source of a message: an embedded part (cid:), a data: url
